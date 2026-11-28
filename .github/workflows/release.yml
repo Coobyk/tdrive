@@ -2,14 +2,18 @@ name: release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag to release (must exist)"
+      part:
+        description: "Version component to bump (ignored on dry run)"
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
         required: true
       publish:
-        description: "Create or update the GitHub release"
+        description: "Bump/tag and create or update the GitHub release"
         type: boolean
         default: true
         required: true
@@ -17,11 +21,114 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   BIN: tdrive
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.prep.outputs.should_release }}
+      publish: ${{ steps.prep.outputs.publish }}
+      tag: ${{ steps.prep.outputs.tag }}
+      ver: ${{ steps.prep.outputs.ver }}
+      ref: ${{ steps.prep.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Resolve version and bump if needed
+        id: prep
+        env:
+          PART: ${{ inputs.part }}
+          PUBLISH_INPUT: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          HEADVER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+          # Tag push: build and publish the exact tagged commit as-is.
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "ver=${TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Manual dry run (publish=false): build current HEAD without bumping/tagging.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$PUBLISH_INPUT" = "false" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "tag=v$HEADVER" >> "$GITHUB_OUTPUT"
+            echo "ver=$HEADVER" >> "$GITHUB_OUTPUT"
+            echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Push to main: skip bare version-only commits so we never double-bump.
+          LATEST=$(git tag -l 'v*' | sort -V | tail -1); LATEST=${LATEST:-v0.0.0}
+          PART=${PART:-patch}
+          if [ "${{ github.event_name }}" = "push" ]; then
+            if git log -1 --pretty=%s | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "version-only commit — skipping"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$(printf '%s\n%s\n' "${LATEST#v}" "$HEADVER" | sort -V | tail -1)" = "$HEADVER" ] \
+               && [ "$HEADVER" != "${LATEST#v}" ]; then
+              PART=none
+            else
+              PART=patch
+            fi
+          fi
+
+          IFS=. read -r MA MI PA <<< "${LATEST#v}"
+          case "$PART" in
+            none)   NEW=$HEADVER;;
+            patch)  PA=$((PA+1));;
+            minor)  MI=$((MI+1)); PA=0;;
+            major)  MA=$((MA+1)); MI=0; PA=0;;
+          esac
+          NEW=${NEW:-$MA.$MI.$PA}
+          echo "Bumping $LATEST -> v$NEW (part=$PART)"
+
+          if [ "$PART" != "none" ]; then
+            sed -i "s/^version = \".*\"/version = \"$NEW\"/" Cargo.toml
+            sed -i "/^name = \"tdrive\"/,/^version = /s/^version = \".*\"/version = \"$NEW\"/" Cargo.lock
+            sed -i "s/^version = \".*\"/version = \"$NEW\"/" windows/core/Cargo.toml
+            sed -i "/^name = \"tdrive\"/,/^version = /s/^version = \".*\"/version = \"$NEW\"/" windows/core/Cargo.lock
+            sed -i "/^name = \"tdrive-core\"/,/^version = /s/^version = \".*\"/version = \"$NEW\"/" windows/core/Cargo.lock
+            sed -i "s/^version = \".*\"/version = \"$NEW\"/" windows/installer/Cargo.toml
+            sed -i "/^name = \"tdrive-installer\"/,/^version = /s/^version = \".*\"/version = \"$NEW\"/" windows/installer/Cargo.lock
+            VC=$((MA * 10000 + MI * 100 + PA))
+            sed -i "s/versionCode = .*/versionCode = $VC/; s/versionName = \".*\"/versionName = \"$NEW\"/" android/app/build.gradle.kts
+            git add Cargo.toml Cargo.lock windows/core/Cargo.toml windows/core/Cargo.lock windows/installer/Cargo.toml windows/installer/Cargo.lock android/app/build.gradle.kts
+            git commit -qm "v$NEW"
+          fi
+
+          git tag "v$NEW"
+          git push origin main "v$NEW"
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NEW" >> "$GITHUB_OUTPUT"
+          echo "ver=$NEW" >> "$GITHUB_OUTPUT"
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.should_release == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +148,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -50,12 +159,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Resolve version
-        id: version
-        shell: bash
-        run: |
-          VER="${{ inputs.tag || github.ref_name }}"; VER="${VER#v}"
-          echo "ver=$VER" >> "$GITHUB_OUTPUT"
       - name: Package (linux)
         if: runner.os == 'Linux'
         run: |
@@ -64,14 +167,14 @@ jobs:
           mkdir -p dist/packaging
           cp packaging/tdrive.desktop packaging/tdrive.svg dist/packaging/
           cp -r packaging/hicolor dist/packaging/
-          VER="${{ steps.version.outputs.ver }}"
+          VER="${{ needs.prepare.outputs.ver }}"
           tar -czf "${{ matrix.artifact }}-$VER.tar.gz" -C dist .
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${BIN}" dist/
-          VER="${{ steps.version.outputs.ver }}"
+          VER="${{ needs.prepare.outputs.ver }}"
           tar -czf "${{ matrix.artifact }}-$VER.tar.gz" -C dist .
           bash packaging/macos/make-dmg.sh "$VER" "target/${{ matrix.target }}/release/${BIN}" "${{ matrix.artifact }}-$VER.dmg"
       - name: Setup .NET for WinUI 3
@@ -93,22 +196,26 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows-packages.ps1 -Version "${{ steps.version.outputs.ver }}"
-          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows-winui-packages.ps1 -Version "${{ steps.version.outputs.ver }}"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows-packages.ps1 -Version "${{ needs.prepare.outputs.ver }}"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows-winui-packages.ps1 -Version "${{ needs.prepare.outputs.ver }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}-${{ steps.version.outputs.ver }}
+          name: ${{ matrix.artifact }}-${{ needs.prepare.outputs.ver }}
           path: |
             ${{ matrix.artifact }}-*
           if-no-files-found: error
 
   android:
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -139,19 +246,21 @@ jobs:
       - name: Assemble APK
         run: |
           ./gradlew :app:assembleRelease
-          VER="${{ inputs.tag || github.ref_name }}"
-          cp app/build/outputs/apk/release/app-release.apk "tdrive-android-${VER#v}.apk"
+          VER="${{ needs.prepare.outputs.ver }}"
+          cp app/build/outputs/apk/release/app-release.apk "tdrive-android-$VER.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: tdrive-android-apk
           path: android/tdrive-android-*.apk
 
   publish:
-    if: ${{ github.event_name == 'push' || inputs.publish }}
-    needs: [build, android]
+    needs: [prepare, build, android]
+    if: ${{ needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: actions/download-artifact@v4
         with:
           pattern: tdrive-*
@@ -160,17 +269,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
           gh release create "$TAG" tdrive-* \
             --repo "${{ github.repository }}" \
             --title "tdrive $TAG" --generate-notes --verify-tag || \
           gh release upload "$TAG" tdrive-* --clobber --repo "${{ github.repository }}"
 
   aur:
-    needs: publish
+    needs: [prepare, publish]
+    if: ${{ needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - name: AUR SSH setup
         run: |
           install -d -m700 ~/.ssh
@@ -189,7 +301,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VER="${{ inputs.tag || github.ref_name }}"; VER="${VER#v}"
+          VER="${{ needs.prepare.outputs.ver }}"
           SHA_SRC=$(curl -sL "https://github.com/${{ github.repository }}/archive/v$VER.tar.gz" | sha256sum | cut -d' ' -f1)
           SHA_BIN=$(gh release download "v$VER" -p 'tdrive-linux-x86_64-*' --repo "${{ github.repository }}" -O- --clobber 2>/dev/null | sha256sum | cut -d' ' -f1)
           publish_pkg() {
