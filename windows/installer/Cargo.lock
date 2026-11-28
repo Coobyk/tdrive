@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "tdrive-installer"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "embed-resource",
  "flate2",
