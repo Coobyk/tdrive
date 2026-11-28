@@ -1,5 +1,6 @@
 target/
 dist/
 windows/core/target/
+windows/installer/target/
 windows/TDrive.WinUI/bin/
 windows/TDrive.WinUI/obj/

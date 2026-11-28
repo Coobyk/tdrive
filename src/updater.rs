@@ -121,14 +121,14 @@ pub fn select_asset_for(
                 })
             }),
             WindowsInstallKind::Portable => find(&|n| {
-                n.starts_with("tdrive-windows-x86_64-setup-")
+                n.starts_with("tdrive-windows-x86_64-portable-")
                     && n.ends_with(".exe")
                     && !n.contains("winui")
             })
             .or_else(|| {
                 find(&|n| {
-                    n.starts_with("tdrive-windows-x86_64-")
-                        && n.ends_with(".zip")
+                    n.starts_with("tdrive-windows-x86_64-setup-")
+                        && n.ends_with(".exe")
                         && !n.contains("winui")
                 })
             }),

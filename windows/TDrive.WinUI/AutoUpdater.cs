@@ -50,7 +50,11 @@ public static class AutoUpdater
     }
 
     public static bool IsInstalledCopy() =>
-        File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall.exe"));
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "setup-manifest.json"))
+        || File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall.exe"));
+
+    public static bool IsMsiInstall() =>
+        AppContext.BaseDirectory.Contains("\\Program Files\\TDrive WinUI", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsNewerVersion(string latestRaw, string currentRaw)
     {
@@ -91,11 +95,16 @@ public static class AutoUpdater
             : [];
 
         var installed = IsInstalledCopy();
-        ReleaseAssetInfo? asset = installed
+        var isMsi = IsMsiInstall();
+        ReleaseAssetInfo? asset = isMsi
+            ? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            : installed
             ? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            : assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+            : assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-portable-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
 
         return new ReleaseUpdateInfo
         {
@@ -172,7 +181,31 @@ public static class AutoUpdater
         var scriptPath = Path.Combine(scriptDir, $"apply-update-{pid}.ps1");
 
         string script;
-        if (downloadedPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        if (downloadedPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+        {
+            script = $@"
+$ErrorActionPreference = 'SilentlyContinue'
+Wait-Process -Id {pid} -Timeout 30
+Start-Sleep -Milliseconds 400
+Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','""{EscapePs(downloadedPath)}""','/passive','/norestart' -Verb RunAs -Wait
+if (Test-Path -LiteralPath '{EscapePs(exePath)}') {{
+    Start-Process -FilePath '{EscapePs(exePath)}'
+}}
+Remove-Item -LiteralPath '{EscapePs(downloadedPath)}' -Force
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+";
+        }
+        else if (downloadedPath.Contains("-portable-", StringComparison.OrdinalIgnoreCase) && downloadedPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            script = $@"
+$ErrorActionPreference = 'SilentlyContinue'
+Wait-Process -Id {pid} -Timeout 30
+Start-Sleep -Milliseconds 400
+Start-Process -FilePath '{EscapePs(downloadedPath)}'
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+";
+        }
+        else if (downloadedPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             var installExe = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

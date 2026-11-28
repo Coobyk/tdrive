@@ -79,14 +79,15 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - name: Build Windows core DLL (WinUI 3)
+      - name: Build Windows core DLL & installer (WinUI 3)
         if: runner.os == 'Windows'
-        run: cargo build --release --locked --manifest-path windows/core/Cargo.toml
-      - name: Install Windows installer tooling
+        run: |
+          cargo build --release --locked --manifest-path windows/core/Cargo.toml
+          cargo build --release --locked --manifest-path windows/installer/Cargo.toml
+      - name: Install Windows MSI tooling
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install nsis --version 3.13.0 --no-progress -y
           dotnet tool install --global wix --version 4.0.6
       - name: Package (windows)
         if: runner.os == 'Windows'

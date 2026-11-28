@@ -15,6 +15,15 @@ foreach ($builtExe in @($targetExe, $targetGuiExe)) {
     }
 }
 
+$installerBin = Join-Path $repoRoot 'windows\installer\target\release'
+$packerExe = Join-Path $installerBin 'tdrive-packer.exe'
+$setupStubExe = Join-Path $installerBin 'tdrive-setup.exe'
+foreach ($tool in @($packerExe, $setupStubExe)) {
+    if (-not (Test-Path -LiteralPath $tool)) {
+        throw "Installer tool not found: $tool (run cargo build --release --manifest-path windows/installer/Cargo.toml)"
+    }
+}
+
 $stage = Join-Path $repoRoot 'dist\windows-packaging'
 $payload = Join-Path $stage 'payload'
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
@@ -22,9 +31,11 @@ Copy-Item -LiteralPath $targetExe -Destination (Join-Path $payload 'tdrive.exe')
 Copy-Item -LiteralPath $targetGuiExe -Destination (Join-Path $payload 'tdrive-gui.exe') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tdrive.ico') -Destination (Join-Path $stage 'tdrive.ico') -Force
 
-$zipPath = Join-Path $repoRoot "tdrive-windows-x86_64-$Version.zip"
-Compress-Archive -LiteralPath @((Join-Path $payload 'tdrive.exe'), (Join-Path $payload 'tdrive-gui.exe')) -DestinationPath $zipPath -Force
+# 1. Single-file portable .exe
+$portablePath = Join-Path $repoRoot "tdrive-windows-x86_64-portable-$Version.exe"
+Copy-Item -LiteralPath $targetGuiExe -Destination $portablePath -Force
 
+# 2. WiX v4 .msi installer
 $wxsTemplate = Join-Path $PSScriptRoot 'tdrive.wxs'
 $wxsPath = Join-Path $stage 'tdrive.wxs'
 $wxsContent = (Get-Content -LiteralPath $wxsTemplate -Raw).Replace('@VERSION@', $Version)
@@ -46,22 +57,25 @@ if ($LASTEXITCODE -ne 0) {
     throw "wix build failed with exit code $LASTEXITCODE"
 }
 
-$makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-if (-not (Test-Path -LiteralPath $makensis)) {
-    $makensisCommand = Get-Command makensis.exe -ErrorAction SilentlyContinue
-    if ($null -eq $makensisCommand) {
-        throw 'makensis.exe not found; install NSIS first'
-    }
-    $makensis = $makensisCommand.Source
+# 3. Modern Windows 11 setup .exe installer
+$manifestPath = Join-Path $stage 'setup-manifest.json'
+$manifestObj = @{
+    app_name         = 'TDrive'
+    version          = $Version
+    install_dir_name = 'TDrive'
+    entry_exe        = 'tdrive-gui.exe'
+    shortcut_name    = 'TDrive'
+    uninstall_key    = 'TDrive'
 }
+[System.IO.File]::WriteAllText($manifestPath, ($manifestObj | ConvertTo-Json -Depth 4))
 
 $setupPath = Join-Path $repoRoot "tdrive-windows-x86_64-setup-$Version.exe"
-& $makensis "/DAPPVERSION=$Version" (Join-Path $PSScriptRoot 'tdrive.nsi')
+& $packerExe --stub $setupStubExe --source $payload --out $setupPath --manifest $manifestPath
 if ($LASTEXITCODE -ne 0) {
-    throw "NSIS compilation failed with exit code $LASTEXITCODE"
+    throw "tdrive-packer failed with exit code $LASTEXITCODE"
 }
 
-foreach ($artifact in @($zipPath, $msiPath, $setupPath)) {
+foreach ($artifact in @($portablePath, $msiPath, $setupPath)) {
     if (-not (Test-Path -LiteralPath $artifact)) {
         throw "Expected artifact was not created: $artifact"
     }

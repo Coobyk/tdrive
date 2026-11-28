@@ -1,0 +1,89 @@
+<Window
+    x:Class="TDrive.WinUI.SetupWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="TDrive Setup">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Custom Mica Title Bar -->
+        <Grid x:Name="SetupTitleBar" Grid.Row="0" Padding="16,0,140,0" Background="Transparent">
+            <TextBlock x:Name="TitleBarCaption" Text="TDrive Setup" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+        </Grid>
+
+        <!-- Content -->
+        <StackPanel Grid.Row="1" Padding="24,8,24,20" Spacing="16">
+            <!-- Header -->
+            <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                <Image x:Name="HeaderIcon" Width="44" Height="44" VerticalAlignment="Center" />
+                <StackPanel VerticalAlignment="Center" Spacing="2">
+                    <TextBlock x:Name="HeadingText" Text="Install TDrive (WinUI 3)" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock x:Name="SubtitleText" Text="v0.3.10 · Telegram-backed cloud drive" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Install Location Card -->
+            <Border
+                Padding="14,12"
+                CornerRadius="8"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+                <Grid ColumnSpacing="10" RowSpacing="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="PathHeaderText" Grid.Row="0" Grid.ColumnSpan="2" Text="Install location" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="InstallPathText" Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <Button x:Name="BrowseBtn" Grid.Row="1" Grid.Column="1" Content="Browse..." Click="BrowseBtn_Click" />
+                </Grid>
+            </Border>
+
+            <!-- Install Options -->
+            <StackPanel x:Name="OptionsPanel" Spacing="4">
+                <CheckBox x:Name="DesktopShortcutCheck" Content="Create Desktop shortcut" IsChecked="True" />
+                <CheckBox x:Name="LaunchAfterCheck" Content="Launch TDrive after installation" IsChecked="True" />
+            </StackPanel>
+
+            <!-- Uninstall Notice -->
+            <TextBlock
+                x:Name="UninstallNoticeText"
+                Visibility="Collapsed"
+                Text="This removes the application files, shortcuts, and Installed Apps registration. Your Telegram cloud data is never affected."
+                TextWrapping="Wrap"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+            <!-- Progress -->
+            <StackPanel x:Name="ProgressPanel" Spacing="8" Visibility="Collapsed">
+                <TextBlock x:Name="ProgressStatusText" Text="Preparing installation..." />
+                <ProgressBar x:Name="InstallProgressBar" Minimum="0" Maximum="100" Value="0" />
+            </StackPanel>
+
+            <!-- Result InfoBar -->
+            <InfoBar x:Name="ResultInfoBar" IsOpen="False" IsClosable="False" />
+        </StackPanel>
+
+        <!-- Footer Bar -->
+        <Border
+            Grid.Row="2"
+            Padding="24,14"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            BorderThickness="0,1,0,0"
+            Background="{ThemeResource LayerFillColorDefaultBrush}">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                <Button x:Name="SecondaryBtn" Content="Cancel" MinWidth="96" Click="SecondaryBtn_Click" />
+                <Button x:Name="PrimaryBtn" Content="Install" Style="{StaticResource AccentButtonStyle}" MinWidth="120" Click="PrimaryBtn_Click" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
