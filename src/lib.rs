@@ -3,6 +3,7 @@ mod assets;
 mod cli;
 pub mod config;
 mod crypto;
+pub mod daemon;
 mod dav;
 #[cfg(target_os = "linux")]
 mod fusefs;

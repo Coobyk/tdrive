@@ -118,6 +118,49 @@ impl Worker {
         anyhow::bail!("mount requires FUSE (unix only)")
     }
 
+    /// Stream a logical file through the caller's channel in bounded plaintext chunks.
+    pub(super) fn spawn_cat(
+        &mut self,
+        file_id: String,
+        chunks: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    ) -> Result<()> {
+        let file = self
+            .namespace
+            .files
+            .get(&file_id)
+            .cloned()
+            .context("file not found")?;
+        if file.tombstoned {
+            return Err(anyhow!("file is in trash"));
+        }
+        let parts = self.namespace.body_parts(&file);
+        if parts.is_empty() {
+            return Err(anyhow!("file body messages are missing"));
+        }
+        let remote = self.remote()?;
+        tokio::spawn(async move {
+            const CHUNK: u64 = 512 * 1024;
+            let total = file.logical_size().max(0) as u64;
+            let mut pos = 0u64;
+            while pos < total {
+                let end = (pos + CHUNK).min(total);
+                let part = remote
+                    .read_range(&parts, pos, end, file.encrypted)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                let stop = matches!(part, Err(_));
+                if chunks.send(part).is_err() {
+                    return;
+                }
+                if stop {
+                    return;
+                }
+                pos = end;
+            }
+        });
+        Ok(())
+    }
+
     /// Open a tokenized stream session for a file and hand the URL to the
     /// UI — TDrive's media-service model: the URL is the capability.
     pub(super) async fn stream(&mut self, obj: &str) -> Result<()> {

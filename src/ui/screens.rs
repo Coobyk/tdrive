@@ -450,7 +450,10 @@ impl Root {
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
                         let title = this.f_channel.read(cx).text().trim().to_string();
                         if !title.is_empty() {
-                            this.send(Command::CreateSharedChannel { title });
+                            this.send(Command::CreateSharedChannel {
+                                title,
+                                require_approval: false,
+                            });
                             this.status = "creating shared drive…".into();
                         }
                         cx.notify();

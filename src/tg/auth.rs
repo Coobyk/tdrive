@@ -262,6 +262,15 @@ impl Worker {
         }
     }
 
+    pub(super) async fn whoami(&mut self) -> Result<UserInfo> {
+        let me = self.client()?.get_me().await?;
+        Ok(UserInfo {
+            user_id: me.id().bare_id_unchecked(),
+            display_name: me.full_name(),
+            username: me.username().unwrap_or("").to_string(),
+        })
+    }
+
     pub(super) async fn sign_out(&mut self) -> Result<()> {
         if let Some(client) = &self.client {
             let _ = client.sign_out().await;

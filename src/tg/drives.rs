@@ -39,12 +39,16 @@ impl Worker {
                 continue;
             };
             let top = dialog.last_message.as_ref().map(|m| m.id() as i64);
-            candidates.push((peer_ref, top, ChannelInfo {
-                id: peer_ref.id.bare_id_unchecked(),
-                access_hash: peer_ref.auth.hash(),
-                title,
-                kind,
-            }));
+            candidates.push((
+                peer_ref,
+                top,
+                ChannelInfo {
+                    id: peer_ref.id.bare_id_unchecked(),
+                    access_hash: peer_ref.auth.hash(),
+                    title,
+                    kind,
+                },
+            ));
         }
         // The dialog list alone can't tell a drive from any other
         // channel. Local evidence first (snapshot or journal ⇒ we've
@@ -130,20 +134,13 @@ impl Worker {
 
     /// History sniff, then the about marker — always bounded by the
     /// caller's timeout since either request can stall on flood waits.
-    async fn verify_remote(
-        client: &grammers_client::Client,
-        peer: PeerRef,
-    ) -> bool {
-        Self::history_has_tdx(client, peer).await
-            || Self::about_is_tdrive(client, peer).await
+    async fn verify_remote(client: &grammers_client::Client, peer: PeerRef) -> bool {
+        Self::history_has_tdx(client, peer).await || Self::about_is_tdrive(client, peer).await
     }
 
     /// Scan recent history for a TDX1 op — a drive's namespace ops are
     /// all `TDX1|…` text messages. 25 msgs ≈ one getHistory page.
-    async fn history_has_tdx(
-        client: &grammers_client::Client,
-        peer: PeerRef,
-    ) -> bool {
+    async fn history_has_tdx(client: &grammers_client::Client, peer: PeerRef) -> bool {
         let mut iter = client.iter_messages(peer);
         let mut seen = 0;
         loop {
@@ -167,10 +164,7 @@ impl Worker {
     /// fresh or never-used drive is still identifiable. One
     /// GetFullChannel RTT, only reached when every cheaper signal
     /// already failed.
-    async fn about_is_tdrive(
-        client: &grammers_client::Client,
-        peer: PeerRef,
-    ) -> bool {
+    async fn about_is_tdrive(client: &grammers_client::Client, peer: PeerRef) -> bool {
         use grammers_client::tl;
         let Ok(tl::enums::messages::ChatFull::Full(full)) = client
             .invoke(&tl::functions::channels::GetFullChannel {
@@ -181,19 +175,22 @@ impl Worker {
             return false;
         };
         match full.full_chat {
-            tl::enums::ChatFull::ChannelFull(cf) => {
-                cf.about.to_lowercase().contains("tdrive")
-            }
+            tl::enums::ChatFull::ChannelFull(cf) => cf.about.to_lowercase().contains("tdrive"),
             _ => false,
         }
     }
 
     pub(super) async fn create_channel(&mut self, title: String) -> Result<()> {
-        self.create_channel_inner(title, false).await
+        self.create_channel_inner(title, false, false).await
     }
 
     /// `shared`: megagroup + exported invite link (TDrive shared drive).
-    pub(super) async fn create_channel_inner(&mut self, title: String, shared: bool) -> Result<()> {
+    pub(super) async fn create_channel_inner(
+        &mut self,
+        title: String,
+        shared: bool,
+        require_approval: bool,
+    ) -> Result<()> {
         let client = self.client()?.clone();
         let updates = client
             .invoke(&grammers_client::tl::functions::channels::CreateChannel {
@@ -223,7 +220,7 @@ impl Worker {
             )
             .await?;
             if shared {
-                self.export_invite().await?;
+                self.export_invite(require_approval).await?;
             }
             return Ok(());
         }
@@ -231,7 +228,7 @@ impl Worker {
     }
 
     /// Export the invite link for a shared drive and surface it to the UI.
-    pub(super) async fn export_invite(&mut self) -> Result<()> {
+    pub(super) async fn export_invite(&mut self, require_approval: bool) -> Result<()> {
         use grammers_client::tl::enums::ExportedChatInvite;
         let invite = self
             .client()?
@@ -239,7 +236,7 @@ impl Worker {
                 &grammers_client::tl::functions::messages::ExportChatInvite {
                     peer: self.channel()?.into(),
                     legacy_revoke_permanent: false,
-                    request_needed: false,
+                    request_needed: require_approval,
                     expire_date: None,
                     usage_limit: None,
                     title: None,
@@ -356,6 +353,7 @@ impl Worker {
                 let cmd = self.cmd_tx.clone();
                 let tx = self.tx.clone();
                 let hash = hash.clone();
+                let _ = tx.try_send(Event::JoinRequested { hash: hash.clone() });
                 let _ = tx.try_send(Event::Error {
                     context: "join",
                     message: "waiting for admin approval…".to_string(),
@@ -410,6 +408,136 @@ impl Worker {
             return Ok(());
         }
         Err(anyhow!("invite did not resolve to a channel"))
+    }
+
+    pub(super) async fn check_invite(&mut self, hash: &str) -> Result<InviteCheck> {
+        use grammers_client::tl::enums::{Chat, ChatInvite};
+        let inv = self
+            .client()?
+            .invoke(&grammers_client::tl::functions::messages::CheckChatInvite {
+                hash: hash.to_string(),
+            })
+            .await?;
+        match inv {
+            ChatInvite::Already(already) => match already.chat {
+                Chat::Channel(c) => Ok(InviteCheck::AlreadyJoined(ChannelInfo {
+                    id: c.id,
+                    access_hash: c.access_hash.unwrap_or(0),
+                    title: c.title,
+                    kind: if c.megagroup {
+                        DriveKind::Shared
+                    } else {
+                        DriveKind::Personal
+                    },
+                })),
+                _ => Err(anyhow!("invite did not resolve to a channel")),
+            },
+            ChatInvite::Invite(i) if i.request_needed => {
+                Ok(InviteCheck::RequestNeeded { title: i.title })
+            }
+            ChatInvite::Invite(i) => Ok(InviteCheck::Open { title: i.title }),
+            ChatInvite::Peek(p) => {
+                let title = match p.chat {
+                    Chat::Channel(c) => c.title,
+                    _ => String::new(),
+                };
+                Ok(InviteCheck::Open { title })
+            }
+        }
+    }
+
+    pub(super) async fn list_join_requests(&mut self) -> Result<Vec<JoinRequestInfo>> {
+        use grammers_client::tl::enums;
+        let peer = self.channel()?;
+        let res = self
+            .client()?
+            .invoke(
+                &grammers_client::tl::functions::messages::GetChatInviteImporters {
+                    requested: true,
+                    subscription_expired: false,
+                    peer: peer.into(),
+                    link: None,
+                    q: None,
+                    offset_date: 0,
+                    offset_user: enums::InputUser::Empty,
+                    limit: 100,
+                },
+            )
+            .await?;
+        let enums::messages::ChatInviteImporters::Importers(rows) = res;
+        let mut users = std::collections::HashMap::new();
+        for u in rows.users {
+            if let enums::User::User(u) = u {
+                users.insert(u.id, u);
+            }
+        }
+        let mut out = Vec::new();
+        for importer in rows.importers {
+            let enums::ChatInviteImporter::Importer(i) = importer;
+            let u = users.get(&i.user_id);
+            let display = u
+                .map(|u| {
+                    [
+                        u.first_name.as_deref().unwrap_or(""),
+                        u.last_name.as_deref().unwrap_or(""),
+                    ]
+                    .join(" ")
+                    .trim()
+                    .to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("User {}", i.user_id));
+            out.push(JoinRequestInfo {
+                user_id: i.user_id,
+                access_hash: u.and_then(|u| u.access_hash).unwrap_or(0),
+                display_name: display,
+                username: u.and_then(|u| u.username.clone()).unwrap_or_default(),
+                requested_at: i.date as i64,
+                about: i.about.unwrap_or_default(),
+            });
+        }
+        Ok(out)
+    }
+
+    pub(super) async fn hide_join_request(
+        &mut self,
+        user_id: i64,
+        access_hash: i64,
+        approve: bool,
+    ) -> Result<()> {
+        use grammers_client::tl::{enums, types};
+        self.client()?
+            .invoke(
+                &grammers_client::tl::functions::messages::HideChatJoinRequest {
+                    approved: approve,
+                    peer: self.channel()?.into(),
+                    user_id: enums::InputUser::User(types::InputUser {
+                        user_id,
+                        access_hash,
+                    }),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn leave_channel(&mut self, id: i64, access_hash: i64) -> Result<()> {
+        use grammers_client::tl::{enums, types};
+        self.client()?
+            .invoke(&grammers_client::tl::functions::channels::LeaveChannel {
+                channel: enums::InputChannel::Channel(types::InputChannel {
+                    channel_id: id,
+                    access_hash,
+                }),
+            })
+            .await?;
+        if self.channel_id == id {
+            *self.peer_cell.lock().unwrap() = None;
+            self.channel_id = 0;
+            self.namespace = Arc::new(Namespace::new());
+            self.push_namespace();
+        }
+        self.list_channels().await
     }
 }
 

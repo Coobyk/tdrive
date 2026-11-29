@@ -83,6 +83,10 @@ pub struct Accounts {
     pub active: Option<String>,
 }
 
+pub fn daemon_pid_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("daemon.pid"))
+}
+
 pub fn accounts_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("accounts.json"))
 }
@@ -214,10 +218,13 @@ pub fn init_accounts() -> Result<Accounts> {
 /// Register a fresh empty slot and switch the runtime into it.
 /// Label gets replaced by the signed-in user's name after login.
 pub fn create_account() -> Result<AccountMeta> {
-    let id = format!("acct-{:x}", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos());
+    let id = format!(
+        "acct-{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
     let mut acc = Accounts::load()?;
     let meta = AccountMeta {
         id: id.clone(),

@@ -508,6 +508,7 @@ impl Root {
 
     fn on_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         match ev {
+            tg::Event::JoinRequested { .. } => {},
             Event::Connected { authorized } => {
                 // A (re)connect can follow an account switch — drop the
                 // old account's drive view so nothing stale lingers.
