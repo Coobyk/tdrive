@@ -76,6 +76,30 @@ pub struct ChannelInfo {
     pub kind: DriveKind,
 }
 
+#[derive(Debug, Clone)]
+pub struct UserInfo {
+    pub user_id: i64,
+    pub display_name: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum InviteCheck {
+    AlreadyJoined(ChannelInfo),
+    RequestNeeded { title: String },
+    Open { title: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct JoinRequestInfo {
+    pub user_id: i64,
+    pub access_hash: i64,
+    pub display_name: String,
+    pub username: String,
+    pub requested_at: i64,
+    pub about: String,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Connect {
@@ -97,6 +121,10 @@ pub enum Command {
     },
     CreateSharedChannel {
         title: String,
+        require_approval: bool,
+    },
+    ExportInvite {
+        require_approval: bool,
     },
     EmptyTrash,
     /// Scan the op log and physically delete messages whose objects were
@@ -189,6 +217,32 @@ pub enum Command {
     JoinInvite {
         link: String,
     },
+    CheckInvite {
+        hash: String,
+        reply: std::sync::mpsc::Sender<Result<InviteCheck, String>>,
+    },
+    ListJoinRequests {
+        reply: std::sync::mpsc::Sender<Result<Vec<JoinRequestInfo>, String>>,
+    },
+    HideJoinRequest {
+        user_id: i64,
+        access_hash: i64,
+        approve: bool,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+    LeaveChannel {
+        id: i64,
+        access_hash: i64,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+    Whoami {
+        reply: std::sync::mpsc::Sender<Result<UserInfo, String>>,
+    },
+    /// Stream a logical file's plaintext in bounded chunks (daemon cat).
+    Cat {
+        file_id: String,
+        chunks: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    },
     FetchThumbnail {
         file_id: String,
     },
@@ -228,7 +282,10 @@ pub enum Command {
     },
     BackupTick,
     /// Register local↔remote sync pair and upload what's new.
-    AddSyncPair { local: PathBuf, remote: String },
+    AddSyncPair {
+        local: PathBuf,
+        remote: String,
+    },
     LiveSync,
     SignOut,
     /// Emit the account registry to the UI.
@@ -298,7 +355,7 @@ pub enum TransferState {
     Failed,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Event {
     Connected {
         authorized: bool,
@@ -328,6 +385,9 @@ pub enum Event {
     },
     InviteLink {
         link: String,
+    },
+    JoinRequested {
+        hash: String,
     },
     ThumbnailReady {
         file_id: String,
@@ -668,7 +728,16 @@ impl Worker {
             Command::SubmitPassword { password } => self.submit_password(password).await,
             Command::ListChannels => self.list_channels().await,
             Command::CreateChannel { title } => self.create_channel(title).await,
-            Command::CreateSharedChannel { title } => self.create_channel_inner(title, true).await,
+            Command::CreateSharedChannel {
+                title,
+                require_approval,
+            } => {
+                self.create_channel_inner(title, true, require_approval)
+                    .await
+            }
+            Command::ExportInvite { require_approval } => {
+                self.export_invite(require_approval).await
+            }
             Command::EmptyTrash => self.empty_trash().await,
             Command::OptimizeDrive => self.optimize_scan().await,
             Command::OptimizeApply => self.optimize_apply().await,
@@ -721,6 +790,50 @@ impl Worker {
                 self.enable_encryption(&password, &hint).await
             }
             Command::JoinInvite { link } => self.join_invite(&link).await,
+            Command::CheckInvite { hash, reply } => {
+                let res = self.check_invite(&hash).await.map_err(|e| format!("{e:#}"));
+                let _ = reply.send(res);
+                Ok(())
+            }
+            Command::ListJoinRequests { reply } => {
+                let res = self
+                    .list_join_requests()
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                let _ = reply.send(res);
+                Ok(())
+            }
+            Command::HideJoinRequest {
+                user_id,
+                access_hash,
+                approve,
+                reply,
+            } => {
+                let res = self
+                    .hide_join_request(user_id, access_hash, approve)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                let _ = reply.send(res);
+                Ok(())
+            }
+            Command::LeaveChannel {
+                id,
+                access_hash,
+                reply,
+            } => {
+                let res = self
+                    .leave_channel(id, access_hash)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                let _ = reply.send(res);
+                Ok(())
+            }
+            Command::Whoami { reply } => {
+                let res = self.whoami().await.map_err(|e| format!("{e:#}"));
+                let _ = reply.send(res);
+                Ok(())
+            }
+            Command::Cat { file_id, chunks } => self.spawn_cat(file_id, chunks),
             Command::FetchThumbnail { file_id } => self.spawn_thumbnail_fetch(&file_id),
             Command::FetchPreview { file_id } => self.spawn_preview_fetch(&file_id),
             Command::Adopt { msg_id, parent } => self.adopt(msg_id, parent).await,
@@ -746,16 +859,14 @@ impl Worker {
                 self.backup_tick().await?;
                 self.sync_tick().await
             }
-            Command::AddSyncPair { local, remote } => {
-                self.add_sync_pair(local, remote).await
-            }
+            Command::AddSyncPair { local, remote } => self.add_sync_pair(local, remote).await,
             Command::Mount { dir } => self.mount_drive(dir).await,
             Command::Unmount => {
                 #[cfg(target_os = "linux")]
                 {
                     self.fuse_session = None;
-                    self.emit(Event::MountState { dir: None });
                 }
+                self.emit(Event::MountState { dir: None });
                 Ok(())
             }
             Command::LiveSync => self.live_sync().await,
@@ -854,8 +965,8 @@ impl Worker {
                 self.cancels.remove(&id);
                 // A pause also unwinds as an error — don't overwrite the
                 // Paused state the pause() handler already set.
-                let suspended = self.paused_downloads.contains(&id)
-                    || self.paused_uploads.contains(&id);
+                let suspended =
+                    self.paused_downloads.contains(&id) || self.paused_uploads.contains(&id);
                 if !suspended && !self.cancelled.remove(&id) {
                     if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(&id) {
                         self.single_uploads.remove(&uuid);
@@ -990,11 +1101,7 @@ impl Worker {
         // single_uploads. Only an upload with neither handle degrades
         // to cancel.
         if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(id) {
-            let resumable = self
-                .journal
-                .uploads
-                .iter()
-                .any(|j| j.upload_uuid == uuid)
+            let resumable = self.journal.uploads.iter().any(|j| j.upload_uuid == uuid)
                 || self.single_uploads.contains_key(&uuid);
             if !resumable {
                 return self.cancel(id);
@@ -1066,7 +1173,8 @@ impl Worker {
         }
         if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(id) {
             if let Some(job) = self.journal.uploads.iter().find(|j| j.upload_uuid == uuid) {
-                self.reserved_names.remove(&format!("{}\0{}", job.parent, job.name));
+                self.reserved_names
+                    .remove(&format!("{}\0{}", job.parent, job.name));
             }
             self.journal.uploads.retain(|j| j.upload_uuid != uuid);
             if let Some((_, parent, name)) = self.single_uploads.remove(&uuid) {

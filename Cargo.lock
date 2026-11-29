@@ -6254,6 +6254,8 @@ dependencies = [
  "tokio-util",
  "urlencoding",
  "uuid",
+ "widestring",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

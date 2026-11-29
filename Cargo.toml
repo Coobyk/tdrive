@@ -40,6 +40,7 @@ interprocess = "2.4.10"
 open = "5.4.5"
 mime_guess = "2.0.5"
 hex = "0.4.3"
+widestring = "1.2.0"
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -53,3 +54,6 @@ xattr = { path = "vendor/xattr" }
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = "0.18.0"
 ksni = { version = "0.3.7", features = ["blocking"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
