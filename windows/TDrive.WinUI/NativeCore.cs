@@ -156,9 +156,12 @@ public sealed class NativeCore : IDisposable
     public void Sync() => Dispatch(new { cmd = "Sync" });
     public void UploadItems(IEnumerable<string> items, string parent, string? wrap = null) =>
         Dispatch(new { cmd = "UploadItems", items = items.ToArray(), parent, wrap });
+    public void UploadArchive(IEnumerable<string> items, string name, string parent, string? password = null) =>
+        Dispatch(new { cmd = "UploadArchive", items = items.ToArray(), name, parent, password });
     public void Download(string fileId, string dest) =>
         Dispatch(new { cmd = "Download", file_id = fileId, dest });
     public void Mkdir(string parent, string name) => Dispatch(new { cmd = "Mkdir", parent, name });
+    public void MkdirId(string id, string parent, string name) => Dispatch(new { cmd = "MkdirId", id, parent, name });
     public void Rename(string obj, string name) => Dispatch(new { cmd = "Rename", obj, name });
     public void Move(string obj, string parent) => Dispatch(new { cmd = "Move", obj, parent });
     public void Copy(string obj, string parent) => Dispatch(new { cmd = "Copy", obj, parent });
