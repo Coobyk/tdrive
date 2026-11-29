@@ -39,7 +39,6 @@ public sealed partial class MainWindow : Window
     private string _cwd = string.Empty;
     private string _searchQuery = string.Empty;
     private bool _gridView;
-    private bool _sortBySize;
     private bool _vaultConfigured;
     private bool _vaultUnlocked;
     private string _vaultHint = string.Empty;
@@ -61,6 +60,10 @@ public sealed partial class MainWindow : Window
         UnadoptedListView.ItemsSource = _unadopted;
         AccountsListView.ItemsSource = _accounts;
         TransfersListView.ItemsSource = _transfers;
+        FavoriteChips.ItemsSource = _favoriteChipItems;
+        LoadFolderStyles();
+        UpdateSortChrome();
+        UpdateSelectionActionBar();
 
         _core.EventReceived += OnCoreEvent;
         Closed += (_, _) => _core.Dispose();
@@ -256,6 +259,10 @@ public sealed partial class MainWindow : Window
                 {
                     _currentChannel = info;
                     _cwd = string.Empty;
+                    _navBack.Clear();
+                    _navFwd.Clear();
+                    _clipboard = null;
+                    PasteToolbarBtn.IsEnabled = false;
                     _thumbRequested.Clear();
                     TitleSubtitle.Text = $"· {info.Title}";
                     if (_config is not null && _config.LastChannelId != info.Id)
@@ -267,7 +274,8 @@ public sealed partial class MainWindow : Window
                     RebuildVisibleEntries();
                     if (pending > 0)
                     {
-                        ShowInfo("Pending uploads", $"{pending} interrupted upload(s) can be resumed from the toolbar.", InfoBarSeverity.Informational);
+                        _core.ResumeUploads();
+                        ShowInfo("Pending uploads", $"Resuming {pending} interrupted upload(s).", InfoBarSeverity.Informational);
                     }
                 }
                 break;
@@ -312,6 +320,11 @@ public sealed partial class MainWindow : Window
                 ShowInfo("Invite link", link, InfoBarSeverity.Success, copyText: link);
                 break;
 
+            case "ThumbnailFailed":
+                // Failed thumbnails stay absent; the id remains in _thumbRequested
+                // so a deterministic failure is not re-requested every rebuild.
+                break;
+
             case "ThumbnailReady":
                 var tid = root.GetProperty("file_id").GetString() ?? "";
                 var tpath = root.GetProperty("path").GetString() ?? "";
@@ -331,12 +344,13 @@ public sealed partial class MainWindow : Window
                 var pid = root.GetProperty("file_id").GetString() ?? "";
                 if (File.Exists(ppath))
                 {
-                    _ = ShowImagePreviewDialogAsync(pid, ppath);
+                    HandleViewerPreviewReady(pid, ppath);
                 }
                 break;
 
             case "PreviewFailed":
-                ShowInfo("Preview unavailable", "Could not fetch a preview for that file.", InfoBarSeverity.Warning);
+                var failedPreviewId = root.GetProperty("file_id").GetString() ?? "";
+                HandleViewerPreviewFailed(failedPreviewId);
                 break;
 
             case "StreamUrl":
@@ -367,6 +381,12 @@ public sealed partial class MainWindow : Window
                 var activeId = root.TryGetProperty("active", out var a) && a.ValueKind == JsonValueKind.String
                     ? a.GetString()
                     : null;
+                if (activeId != _activeAccountId)
+                {
+                    _activeAccountId = activeId;
+                    LoadFolderStyles();
+                    RebuildVisibleEntries();
+                }
                 if (root.TryGetProperty("accounts", out var accArr))
                 {
                     var list = JsonSerializer.Deserialize<List<AccountDto>>(accArr.GetRawText()) ?? [];
@@ -445,16 +465,21 @@ public sealed partial class MainWindow : Window
             _transfersById[id] = vm;
             _transfers.Insert(0, vm);
         }
+        var wasDone = vm.State is "done" or "failed";
         vm.Label = label;
         vm.Sent = sent;
         vm.Total = total;
         vm.State = state;
 
-        var activeCount = _transfers.Count(t => t.State is "active" or "paused");
-        TransfersHeaderText.Text = activeCount > 0
-            ? $"Transfers ({activeCount} active)"
-            : $"Transfers ({_transfers.Count})";
-        TransfersExpander.Visibility = _transfers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (state == "done" && id.StartsWith("up:", StringComparison.Ordinal) && _countedDoneUploads.Add(id))
+        {
+            _uploadsDone++;
+        }
+        if (!wasDone && state is "done" or "failed")
+        {
+            _ = FadeCompletedTransferAsync(id);
+        }
+        UpdateTransfersHeader();
     }
 
     private void UpdateVaultBadge()
@@ -479,45 +504,51 @@ public sealed partial class MainWindow : Window
     private void RebuildVisibleEntries()
     {
         RebuildBreadcrumbs();
+        ReconcilePendingOpsAfterNamespace();
+        RebuildFavoriteChips();
 
         var q = _searchQuery.Trim();
-        var folders = _foldersById.Values
-            .Where(f => !f.Tombstoned && f.Parent == _cwd)
-            .Where(f => string.IsNullOrEmpty(q) || f.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(f => new DriveEntryViewModel
-            {
-                Id = f.Id,
-                Name = f.Name,
-                Parent = f.Parent,
-                IsFolder = true
-            });
+        var globalSearch = q.Length > 0;
+        bool Matches(string name) => string.IsNullOrEmpty(q) || name.Contains(q, StringComparison.OrdinalIgnoreCase);
 
-        var filesQuery = _filesById.Values
-            .Where(f => !f.Tombstoned && f.Parent == _cwd)
-            .Where(f => string.IsNullOrEmpty(q) || f.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        var folderQuery = _foldersById.Values
+            .Where(f => !f.Tombstoned && (globalSearch || f.Parent == _cwd))
+            .Where(f => Matches(f.Name));
+        folderQuery = _sortAscending
+            ? folderQuery.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            : folderQuery.OrderByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase);
 
-        filesQuery = _sortBySize
-            ? filesQuery.OrderByDescending(f => f.LogicalSize).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            : filesQuery.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase);
-
-        var files = filesQuery.Select(f =>
+        var folders = folderQuery.Select(f =>
         {
             var vm = new DriveEntryViewModel
             {
                 Id = f.Id,
                 Name = f.Name,
                 Parent = f.Parent,
-                IsFolder = false,
-                LogicalSize = f.LogicalSize,
-                UploadTime = f.UploadTime,
-                Encrypted = f.Encrypted,
-                HasThumb = f.HasThumb,
-                HasPreview = f.HasPreview,
-                IsImage = f.IsImage,
-                IsVideo = f.IsVideo,
-                PartCount = f.PartCount
+                ParentPath = globalSearch ? GetFolderPath(f.Parent) : string.Empty,
+                IsFolder = true
             };
+            ApplyFolderCosmetics(vm);
+            return vm;
+        });
+
+        var filesQuery = _filesById.Values
+            .Where(f => !f.Tombstoned && (globalSearch || f.Parent == _cwd))
+            .Where(f => Matches(f.Name));
+
+        filesQuery = (_sortKey, _sortAscending) switch
+        {
+            (EntrySortKey.Size, true) => filesQuery.OrderBy(f => f.LogicalSize).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            (EntrySortKey.Size, false) => filesQuery.OrderByDescending(f => f.LogicalSize).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            (EntrySortKey.Date, true) => filesQuery.OrderBy(f => f.UploadTime).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            (EntrySortKey.Date, false) => filesQuery.OrderByDescending(f => f.UploadTime).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            (_, true) => filesQuery.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            _ => filesQuery.OrderByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase)
+        };
+
+        var files = filesQuery.Select(f =>
+        {
+            var vm = CreateFileViewModel(f, globalSearch ? GetFolderPath(f.Parent) : string.Empty);
             if (_thumbPaths.TryGetValue(f.Id, out var path) && File.Exists(path))
             {
                 vm.Thumbnail = new BitmapImage(new Uri(path));
@@ -532,14 +563,17 @@ public sealed partial class MainWindow : Window
         _visibleEntries.Clear();
         foreach (var item in folders) _visibleEntries.Add(item);
         foreach (var item in files) _visibleEntries.Add(item);
+        RefreshCutAndPendingVisuals();
 
         var folderCount = _visibleEntries.Count(e => e.IsFolder);
         var fileCount = _visibleEntries.Count - folderCount;
         var totalBytes = _visibleEntries.Where(e => !e.IsFolder).Sum(e => e.LogicalSize);
-        FolderStatsLabel.Text = $"{folderCount} folder(s) · {fileCount} file(s) · {UnadoptedDto.FormatBytes(totalBytes)}";
+        var scope = globalSearch ? "whole drive" : "this folder";
+        FolderStatsLabel.Text = $"{folderCount} folder(s) · {fileCount} file(s) · {UnadoptedDto.FormatBytes(totalBytes)} · {scope}";
 
         EmptyFolderPanel.Visibility = _visibleEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpFolderBtn.IsEnabled = !string.IsNullOrEmpty(_cwd);
+        UpdateSelectionActionBar();
     }
 
     private void RebuildBreadcrumbs()
@@ -704,19 +738,11 @@ public sealed partial class MainWindow : Window
     {
         if (args.Item is BreadcrumbSegment seg)
         {
-            _cwd = seg.Id;
-            RebuildVisibleEntries();
+            NavigateToFolder(seg.Id);
         }
     }
 
-    private void UpFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (!string.IsNullOrEmpty(_cwd) && _foldersById.TryGetValue(_cwd, out var folder))
-        {
-            _cwd = folder.Parent;
-            RebuildVisibleEntries();
-        }
-    }
+    private void UpFolder_Click(object sender, RoutedEventArgs e) => GoUpOneFolder();
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
@@ -735,13 +761,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ToggleSort_Click(object sender, RoutedEventArgs e)
-    {
-        _sortBySize = !_sortBySize;
-        SortBtn.Label = _sortBySize ? "Sort: Size" : "Sort: Name";
-        RebuildVisibleEntries();
-    }
-
     private void Sync_Click(object sender, RoutedEventArgs e) => _core.Sync();
     private void OptimizeDrive_Click(object sender, RoutedEventArgs e) => _core.OptimizeDrive();
     private void ResumeUploads_Click(object sender, RoutedEventArgs e) => _core.ResumeUploads();
@@ -749,34 +768,20 @@ public sealed partial class MainWindow : Window
 
     // ── File / Folder pickers & Drag-and-Drop ─────────────────────────────
 
-    private async void UploadFiles_Click(object sender, RoutedEventArgs e)
-    {
-        if (_currentChannel is null) return;
-        var picker = new FileOpenPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        picker.FileTypeFilter.Add("*");
-        var picked = await picker.PickMultipleFilesAsync();
-        if (picked is null || picked.Count == 0) return;
-        _core.UploadItems(picked.Select(f => f.Path), _cwd);
-    }
+    private async void UploadFiles_Click(object sender, RoutedEventArgs e) => await PickFilesForReviewAsync();
 
-    private async void UploadFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (_currentChannel is null) return;
-        var picker = new FolderPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        picker.FileTypeFilter.Add("*");
-        var folder = await picker.PickSingleFolderAsync();
-        if (folder is null) return;
-        _core.UploadItems([folder.Path], _cwd);
-    }
+    private async void UploadFolder_Click(object sender, RoutedEventArgs e) => await PickFolderForReviewAsync();
 
     private void DrivePage_DragOver(object sender, DragEventArgs e)
     {
-        if (_currentChannel is not null && e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (!_remoteDragActive && _currentChannel is not null && e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
             e.DragUIOverride.Caption = "Upload to TDrive";
+        }
+        else if (_remoteDragActive)
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
         }
     }
 
@@ -787,7 +792,7 @@ public sealed partial class MainWindow : Window
         var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToList();
         if (paths.Count > 0)
         {
-            _core.UploadItems(paths, _cwd);
+            await ShowUploadReviewAsync(paths);
         }
     }
 
@@ -796,28 +801,13 @@ public sealed partial class MainWindow : Window
     private void Entries_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         var item = SelectedEntries().FirstOrDefault();
-        if (item is null) return;
-        if (item.IsFolder)
-        {
-            _cwd = item.Id;
-            RebuildVisibleEntries();
-        }
-        else if (item.IsImage || item.HasPreview)
-        {
-            _core.FetchPreview(item.Id);
-        }
-        else if (item.IsVideo)
-        {
-            _core.Stream(item.Id);
-        }
-        else
-        {
-            _ = DownloadEntryAsync(item);
-        }
+        if (item is not null) OpenEntry(item);
     }
 
     private void Entries_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
+        if (sender is not FrameworkElement anchor) return;
+        var point = e.GetPosition(anchor);
         if ((e.OriginalSource as FrameworkElement)?.DataContext is DriveEntryViewModel clicked)
         {
             var selected = SelectedEntries();
@@ -829,62 +819,47 @@ public sealed partial class MainWindow : Window
         }
 
         var targets = SelectedEntries();
-        if (targets.Count == 0) return;
-        var primary = targets[0];
-
-        var menu = new MenuFlyout();
-        if (targets.Count == 1 && !primary.IsFolder)
+        if (targets.Count == 0)
         {
-            var dl = new MenuFlyoutItem { Text = "Download...", Icon = new SymbolIcon(Symbol.Download) };
-            dl.Click += (_, _) => _ = DownloadEntryAsync(primary);
-            menu.Items.Add(dl);
-
-            if (primary.IsImage || primary.HasPreview)
-            {
-                var prev = new MenuFlyoutItem { Text = "Preview", Icon = new SymbolIcon(Symbol.Pictures) };
-                prev.Click += (_, _) => _core.FetchPreview(primary.Id);
-                menu.Items.Add(prev);
-            }
-
-            var stream = new MenuFlyoutItem { Text = "Stream", Icon = new SymbolIcon(Symbol.Play) };
-            stream.Click += (_, _) => _core.Stream(primary.Id);
-            menu.Items.Add(stream);
-            menu.Items.Add(new MenuFlyoutSeparator());
+            ShowEmptySpaceContextMenu(anchor, point);
+            return;
         }
-
-        if (targets.Count == 1)
-        {
-            var rename = new MenuFlyoutItem { Text = "Rename", Icon = new SymbolIcon(Symbol.Rename) };
-            rename.Click += (_, _) => _ = ShowRenameDialogAsync(primary);
-            menu.Items.Add(rename);
-        }
-
-        var move = new MenuFlyoutItem { Text = "Move to...", Icon = new SymbolIcon(Symbol.MoveToFolder) };
-        move.Click += (_, _) => _ = ShowMoveOrCopyDialogAsync(targets, isCopy: false);
-        menu.Items.Add(move);
-
-        var copy = new MenuFlyoutItem { Text = "Copy to...", Icon = new SymbolIcon(Symbol.Copy) };
-        copy.Click += (_, _) => _ = ShowMoveOrCopyDialogAsync(targets, isCopy: true);
-        menu.Items.Add(copy);
-
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        var delete = new MenuFlyoutItem { Text = targets.Count == 1 ? "Move to Trash" : $"Move {targets.Count} items to Trash", Icon = new SymbolIcon(Symbol.Delete) };
-        delete.Click += (_, _) => _ = ShowDeleteConfirmAsync(targets);
-        menu.Items.Add(delete);
-
-        menu.ShowAt(sender as FrameworkElement, e.GetPosition(sender as UIElement));
+        ShowEntryContextMenu(anchor, point, targets);
+        e.Handled = true;
     }
 
     private async Task DownloadEntryAsync(DriveEntryViewModel entry)
     {
-        var picker = new FileSavePicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        picker.SuggestedFileName = entry.Name;
+        var hwnd = WindowNative.GetWindowHandle(this);
+        var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+        var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(windowId)
+        {
+            SuggestedFileName = entry.Name
+        };
         var ext = Path.GetExtension(entry.Name);
         picker.FileTypeChoices.Add("File", [string.IsNullOrEmpty(ext) ? "." : ext]);
+
+        var configuredDir = _config?.DownloadDir;
+        if (string.IsNullOrWhiteSpace(configuredDir) || !Directory.Exists(configuredDir))
+        {
+            configuredDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        }
+        if (Directory.Exists(configuredDir))
+        {
+            picker.SuggestedFolder = configuredDir;
+        }
+
         var dest = await picker.PickSaveFileAsync();
-        if (dest is null) return;
+        if (dest is null || string.IsNullOrWhiteSpace(dest.Path)) return;
+        if (_config is not null)
+        {
+            var dir = Path.GetDirectoryName(dest.Path);
+            if (!string.IsNullOrEmpty(dir) && _config.DownloadDir != dir)
+            {
+                _config.DownloadDir = dir;
+                NativeCore.SaveConfig(_config);
+            }
+        }
         _core.Download(entry.Id, dest.Path);
     }
 
@@ -922,19 +897,19 @@ public sealed partial class MainWindow : Window
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
         {
-            _core.Rename(entry.Id, box.Text.Trim());
+            var newName = box.Text.Trim();
+            _core.Rename(entry.Id, newName);
+            MarkPending([entry.Id], PendingOpKind.Rename, expectedName: newName);
         }
     }
 
     private async Task ShowMoveOrCopyDialogAsync(IReadOnlyList<DriveEntryViewModel> entries, bool isCopy)
     {
-        var destinations = new List<BreadcrumbSegment>
+        var destinations = LegalDestinationsFor(entries);
+        if (destinations.Count <= 1 && entries.Any(e => e.IsFolder))
         {
-            new() { Id = string.Empty, Name = "/ (Drive root)" }
-        };
-        foreach (var f in _foldersById.Values.Where(f => !f.Tombstoned).OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
-        {
-            destinations.Add(new BreadcrumbSegment { Id = f.Id, Name = f.Name });
+            ShowInfo("No legal destination", "A folder cannot be moved or copied into itself or one of its descendants.", InfoBarSeverity.Warning);
+            return;
         }
 
         var combo = new ComboBox
@@ -944,10 +919,18 @@ public sealed partial class MainWindow : Window
             SelectedIndex = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        var stack = new StackPanel { Spacing = 8, MinWidth = 390 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Folders already inside the selection are hidden to prevent move/copy cycles.",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        });
+        stack.Children.Add(combo);
         var dialog = new ContentDialog
         {
             Title = isCopy ? $"Copy {entries.Count} item(s)" : $"Move {entries.Count} item(s)",
-            Content = combo,
+            Content = stack,
             PrimaryButtonText = isCopy ? "Copy" : "Move",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -955,11 +938,15 @@ public sealed partial class MainWindow : Window
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary && combo.SelectedItem is BreadcrumbSegment dest)
         {
+            var ids = entries.Select(x => x.Id).ToList();
             foreach (var entry in entries)
             {
+                if (!CanDropInto(dest.Id, [entry.Id])) continue;
                 if (isCopy) _core.Copy(entry.Id, dest.Id);
                 else _core.Move(entry.Id, dest.Id);
             }
+            MarkPending(ids, isCopy ? PendingOpKind.Copy : PendingOpKind.Move, dest.Id);
+            ClearEntrySelection();
         }
     }
 
@@ -977,7 +964,10 @@ public sealed partial class MainWindow : Window
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
         {
+            var ids = entries.Select(x => x.Id).ToList();
             foreach (var entry in entries) _core.Delete(entry.Id);
+            MarkPending(ids, PendingOpKind.Delete);
+            ClearEntrySelection();
         }
     }
 
@@ -1062,26 +1052,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task ShowImagePreviewDialogAsync(string fileId, string path)
-    {
-        var title = _filesById.TryGetValue(fileId, out var f) ? f.Name : "Preview";
-        var img = new Image
-        {
-            Source = new BitmapImage(new Uri(path)),
-            Stretch = Stretch.Uniform,
-            MaxHeight = 520,
-            MaxWidth = 760
-        };
-        var dialog = new ContentDialog
-        {
-            Title = title,
-            Content = img,
-            CloseButtonText = "Close",
-            XamlRoot = Content.XamlRoot
-        };
-        await dialog.ShowAsync();
-    }
-
     private async Task ShowSettingsDialogAsync()
     {
         var limitBox = new NumberBox
@@ -1115,12 +1085,28 @@ public sealed partial class MainWindow : Window
         stack.Children.Add(checkBtn);
         if (!string.IsNullOrEmpty(_davUrl))
         {
-            stack.Children.Add(new TextBox
+            var davBox = new TextBox
             {
                 Header = "Local WebDAV URL",
                 Text = _davUrl,
                 IsReadOnly = true
+            };
+            var copyDav = new Button { Content = "Copy WebDAV URL", HorizontalAlignment = HorizontalAlignment.Left };
+            copyDav.Click += (_, _) =>
+            {
+                var dp = new DataPackage();
+                dp.SetText(_davUrl);
+                Clipboard.SetContent(dp);
+                copyDav.Content = "Copied";
+            };
+            stack.Children.Add(new TextBlock
+            {
+                Text = "TDrive exposes the open drive through this local WebDAV endpoint while the app is running. Use it in a file manager or WebDAV client; copy the URL exactly as shown.",
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap
             });
+            stack.Children.Add(davBox);
+            stack.Children.Add(copyDav);
         }
 
         var dialog = new ContentDialog
@@ -1448,9 +1434,6 @@ public sealed partial class MainWindow : Window
             _transfers.Remove(item);
             _transfersById.Remove(item.Id);
         }
-        if (_transfers.Count == 0)
-        {
-            TransfersExpander.Visibility = Visibility.Collapsed;
-        }
+        UpdateTransfersHeader();
     }
 }

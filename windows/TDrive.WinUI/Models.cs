@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace TDrive.WinUI;
@@ -205,15 +207,73 @@ public sealed class BreadcrumbSegment
     public override string ToString() => Name;
 }
 
+/// Local folder cosmetics. The shape intentionally matches the GPUI
+/// client's folder_styles.json so both frontends can share a file.
+public sealed class FolderStyleDto
+{
+    [JsonPropertyName("color")]
+    public int Color { get; set; }
+
+    [JsonPropertyName("badge")]
+    public int Badge { get; set; }
+
+    [JsonPropertyName("fav")]
+    public bool Fav { get; set; }
+
+    public bool IsDefault => Color == 0 && Badge == 0 && !Fav;
+}
+
+public sealed class UploadPick
+{
+    public string Path { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public bool IsDirectory { get; init; }
+    public long FileCount { get; init; }
+    public long Bytes { get; init; }
+
+    public string MetaText => IsDirectory
+        ? $"{FileCount} file(s) · {UnadoptedDto.FormatBytes(Bytes)}"
+        : UnadoptedDto.FormatBytes(Bytes);
+
+    public override string ToString() =>
+        $"{(IsDirectory ? "Folder" : "File")}: {Name} — {MetaText}";
+}
+
 public sealed class DriveEntryViewModel : INotifyPropertyChanged
 {
+    private static readonly SolidColorBrush TransparentBrush = new(Colors.Transparent);
+    private static readonly SolidColorBrush DefaultFolderBrush = new(ColorHelper.FromArgb(255, 96, 166, 232));
+    private static readonly SolidColorBrush DefaultFileBrush = new(ColorHelper.FromArgb(255, 178, 188, 204));
+    private static readonly SolidColorBrush DropTargetBrush = new(ColorHelper.FromArgb(70, 85, 145, 224));
+    private static readonly SolidColorBrush[] FolderPalette =
+    [
+        new(ColorHelper.FromArgb(255, 0x8b, 0x93, 0xa0)),
+        new(ColorHelper.FromArgb(255, 0xe0, 0x5d, 0x5d)),
+        new(ColorHelper.FromArgb(255, 0xe0, 0x8f, 0x45)),
+        new(ColorHelper.FromArgb(255, 0xd9, 0xb4, 0x3c)),
+        new(ColorHelper.FromArgb(255, 0x4f, 0xae, 0x62)),
+        new(ColorHelper.FromArgb(255, 0x3f, 0xa8, 0xa0)),
+        new(ColorHelper.FromArgb(255, 0x55, 0x91, 0xe0)),
+        new(ColorHelper.FromArgb(255, 0x9a, 0x6f, 0xd8)),
+    ];
+
+    private static readonly string[] BadgeGlyphs = ["\uE734", "\uEB51", "\uE8D6", "\uE943", "\uE82D"];
+
     private BitmapImage? _thumbnail;
+    private bool _isCut;
+    private bool _isPending;
+    private bool _isDropTarget;
+    private int _folderColor;
+    private int _folderBadge;
+    private bool _isFavorite;
 
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public string Parent { get; init; } = string.Empty;
+    public string ParentPath { get; init; } = string.Empty;
     public bool IsFolder { get; init; }
     public long LogicalSize { get; init; }
+    public long StoredSize { get; init; }
     public long UploadTime { get; init; }
     public bool Encrypted { get; init; }
     public bool HasThumb { get; init; }
@@ -235,6 +295,7 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
             var parts = new List<string>();
             if (Encrypted) parts.Add("Encrypted");
             if (PartCount > 1) parts.Add($"{PartCount} parts");
+            if (IsFavorite) parts.Add("Pinned");
             return string.Join(" · ", parts);
         }
     }
@@ -243,7 +304,7 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
     {
         get
         {
-            if (IsFolder) return "\uE8B7";
+            if (IsFolder) return "\uE838";
             if (IsImage) return "\uE91B";
             if (IsVideo) return "\uE714";
             var ext = Path.GetExtension(Name).ToLowerInvariant();
@@ -256,6 +317,100 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
             };
         }
     }
+
+    public int FolderColor
+    {
+        get => _folderColor;
+        set
+        {
+            if (_folderColor == value) return;
+            _folderColor = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IconForeground));
+            OnPropertyChanged(nameof(FolderTileBackground));
+        }
+    }
+
+    public int FolderBadge
+    {
+        get => _folderBadge;
+        set
+        {
+            if (_folderBadge == value) return;
+            _folderBadge = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(FolderBadgeGlyph));
+            OnPropertyChanged(nameof(FolderBadgeVisibility));
+        }
+    }
+
+    public bool IsFavorite
+    {
+        get => _isFavorite;
+        set
+        {
+            if (_isFavorite == value) return;
+            _isFavorite = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(BadgesText));
+        }
+    }
+
+    public bool IsCut
+    {
+        get => _isCut;
+        set
+        {
+            if (_isCut == value) return;
+            _isCut = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Opacity));
+        }
+    }
+
+    public bool IsPending
+    {
+        get => _isPending;
+        set
+        {
+            if (_isPending == value) return;
+            _isPending = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Opacity));
+            OnPropertyChanged(nameof(PendingVisibility));
+        }
+    }
+
+    public bool IsDropTarget
+    {
+        get => _isDropTarget;
+        set
+        {
+            if (_isDropTarget == value) return;
+            _isDropTarget = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DropHighlight));
+        }
+    }
+
+    public double Opacity => IsPending ? 0.58 : IsCut ? 0.48 : 1.0;
+    public Brush DropHighlight => IsDropTarget ? DropTargetBrush : TransparentBrush;
+    public Visibility PendingVisibility => IsPending ? Visibility.Visible : Visibility.Collapsed;
+    public string PendingText => "Updating…";
+    public Brush IconForeground => IsFolder && FolderColor > 0
+        ? FolderPalette[Math.Clamp(FolderColor - 1, 0, FolderPalette.Length - 1)]
+        : IsFolder ? DefaultFolderBrush : DefaultFileBrush;
+    public Brush FolderTileBackground => IsFolder && FolderColor > 0
+        ? new SolidColorBrush(ColorHelper.FromArgb(36,
+            ((SolidColorBrush)IconForeground).Color.R,
+            ((SolidColorBrush)IconForeground).Color.G,
+            ((SolidColorBrush)IconForeground).Color.B))
+        : TransparentBrush;
+    public string FolderBadgeGlyph => IsFolder && FolderBadge > 0 && FolderBadge <= BadgeGlyphs.Length
+        ? BadgeGlyphs[FolderBadge - 1]
+        : string.Empty;
+    public Visibility FolderBadgeVisibility => string.IsNullOrEmpty(FolderBadgeGlyph) ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ParentPathVisibility => string.IsNullOrWhiteSpace(ParentPath) ? Visibility.Collapsed : Visibility.Visible;
 
     public BitmapImage? Thumbnail
     {

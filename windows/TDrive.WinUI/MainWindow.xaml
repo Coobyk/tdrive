@@ -5,7 +5,7 @@
     xmlns:local="using:TDrive.WinUI"
     Title="TDrive">
 
-    <Grid>
+    <Grid x:Name="RootGrid" KeyDown="RootGrid_KeyDown" PointerPressed="RootGrid_PointerPressed">
         <Grid.RowDefinitions>
             <RowDefinition Height="44" />
             <RowDefinition Height="Auto" />
@@ -162,6 +162,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
@@ -181,10 +182,20 @@
                             <AppBarButton Icon="Upload" Label="Upload files" Click="UploadFiles_Click" />
                             <AppBarButton Icon="Folder" Label="Upload folder" Click="UploadFolder_Click" />
                             <AppBarButton Icon="NewFolder" Label="New folder" Click="NewFolder_Click" />
-                            <AppBarButton Icon="Sync" Label="Sync" Click="Sync_Click" />
+                            <AppBarButton x:Name="PasteToolbarBtn" Icon="Paste" Label="Paste" Click="PasteToolbar_Click" IsEnabled="False" />
+                            <AppBarButton Icon="Sync" Label="Refresh" Click="Sync_Click" />
                             <AppBarSeparator />
                             <AppBarToggleButton x:Name="GridToggleBtn" Icon="ViewAll" Label="Grid" Click="ToggleView_Click" />
-                            <AppBarButton x:Name="SortBtn" Icon="Sort" Label="Sort: Name" Click="ToggleSort_Click" />
+                            <AppBarButton x:Name="SortKeyBtn" Icon="Sort" Label="Sort: Name">
+                                <AppBarButton.Flyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Name" Tag="name" Click="SortKeyMenuItem_Click" />
+                                        <MenuFlyoutItem Text="Size" Tag="size" Click="SortKeyMenuItem_Click" />
+                                        <MenuFlyoutItem Text="Date modified" Tag="date" Click="SortKeyMenuItem_Click" />
+                                    </MenuFlyout>
+                                </AppBarButton.Flyout>
+                            </AppBarButton>
+                            <AppBarButton x:Name="SortDirectionBtn" Icon="Sort" Label="Ascending" Click="ToggleSortDirection_Click" />
                             <CommandBar.SecondaryCommands>
                                 <AppBarButton x:Name="VaultActionBtn" Icon="ProtectedDocument" Label="Vault / Encryption" Click="VaultAction_Click" />
                                 <AppBarButton Icon="Repair" Label="Optimize drive" Click="OptimizeDrive_Click" />
@@ -195,38 +206,83 @@
                         <AutoSuggestBox
                             x:Name="SearchBox"
                             Grid.Column="1"
-                            Width="240"
-                            PlaceholderText="Search this folder..."
+                            Width="260"
+                            PlaceholderText="Search whole drive..."
                             QueryIcon="Find"
                             VerticalAlignment="Center"
                             TextChanged="SearchBox_TextChanged" />
                     </Grid>
 
-                    <!-- Breadcrumb + Stats -->
-                    <Grid Grid.Row="1" Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="UpFolderBtn" Grid.Column="0" Margin="0,0,8,0" ToolTipService.ToolTip="Up one folder" Click="UpFolder_Click" IsEnabled="False">
-                            <FontIcon Glyph="&#xE74A;" FontSize="13" />
-                        </Button>
-                        <BreadcrumbBar x:Name="PathBreadcrumbs" Grid.Column="1" VerticalAlignment="Center" ItemClicked="PathBreadcrumbs_ItemClicked" />
-                        <TextBlock x:Name="FolderStatsLabel" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
-                    </Grid>
+                    <!-- Breadcrumb + favorite chips + Stats -->
+                    <StackPanel Grid.Row="1" Margin="0,0,0,10" Spacing="5">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="UpFolderBtn" Grid.Column="0" Margin="0,0,8,0" ToolTipService.ToolTip="Up one folder" Click="UpFolder_Click" IsEnabled="False">
+                                <FontIcon Glyph="&#xE74A;" FontSize="13" />
+                            </Button>
+                            <BreadcrumbBar x:Name="PathBreadcrumbs" Grid.Column="1" VerticalAlignment="Center" ItemClicked="PathBreadcrumbs_ItemClicked" />
+                            <TextBlock x:Name="FolderStatsLabel" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+                        </Grid>
+                        <ItemsControl x:Name="FavoriteChips" Visibility="Collapsed">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="local:BreadcrumbSegment">
+                                    <Button Margin="0,0,6,0" Padding="8,3" Click="FavoriteChip_Click" Tag="{x:Bind Id}">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon Glyph="&#xE734;" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                            <TextBlock Text="{x:Bind Name}" FontSize="12" />
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <!-- Selection Action Bar -->
+                    <Border x:Name="SelectionActionBar" Grid.Row="2" Margin="0,0,0,8" Padding="8,5" CornerRadius="7"
+                            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                            Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <TextBlock x:Name="SelectionSummaryLabel" VerticalAlignment="Center" FontSize="12" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="4,0,8,0" />
+                            <Button Content="Download" Click="SelectionDownload_Click" />
+                            <Button Content="Move" Click="SelectionMove_Click" />
+                            <Button Content="Copy" Click="SelectionCopy_Click" />
+                            <Button Content="Delete" Click="SelectionDelete_Click" />
+                            <Button Content="Clear" Click="SelectionClear_Click" />
+                        </StackPanel>
+                    </Border>
 
                     <!-- List View -->
                     <ListView
                         x:Name="EntriesListView"
-                        Grid.Row="2"
+                        Grid.Row="3"
                         SelectionMode="Extended"
                         IsDoubleTapEnabled="True"
                         DoubleTapped="Entries_DoubleTapped"
-                        RightTapped="Entries_RightTapped">
+                        RightTapped="Entries_RightTapped"
+                        SelectionChanged="Entries_SelectionChanged"
+                        CanDragItems="True"
+                        DragItemsStarting="Entries_DragItemsStarting"
+                        DragItemsCompleted="Entries_DragItemsCompleted">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:DriveEntryViewModel">
-                                <Grid Padding="6,8" ColumnSpacing="12">
+                                <Grid Padding="6,8" ColumnSpacing="12"
+                                      Opacity="{x:Bind Opacity, Mode=OneWay}"
+                                      Background="{x:Bind DropHighlight, Mode=OneWay}"
+                                      AllowDrop="{x:Bind IsFolder}"
+                                      DragEnter="EntryDropTarget_DragEnter"
+                                      DragOver="EntryDropTarget_DragOver"
+                                      DragLeave="EntryDropTarget_DragLeave"
+                                      Drop="EntryDropTarget_Drop">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="32" />
                                         <ColumnDefinition Width="*" />
@@ -234,12 +290,19 @@
                                         <ColumnDefinition Width="130" />
                                         <ColumnDefinition Width="100" />
                                     </Grid.ColumnDefinitions>
-                                    <Grid Grid.Column="0" Width="28" Height="28" CornerRadius="4">
-                                        <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="18" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                    <Grid Grid.Column="0" Width="28" Height="28" CornerRadius="4" Background="{x:Bind FolderTileBackground, Mode=OneWay}">
+                                        <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="18" Foreground="{x:Bind IconForeground, Mode=OneWay}" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                        <FontIcon Glyph="{x:Bind FolderBadgeGlyph, Mode=OneWay}" FontSize="8" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="{x:Bind FolderBadgeVisibility, Mode=OneWay}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,2,2" />
                                         <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" Visibility="{x:Bind ThumbnailVisibility, Mode=OneWay}" />
                                     </Grid>
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="2" Text="{x:Bind BadgesText}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="12" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind ParentPath}" Visibility="{x:Bind ParentPathVisibility, Mode=OneWay}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind BadgesText}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="12" />
+                                        <TextBlock Text="{x:Bind PendingText}" Visibility="{x:Bind PendingVisibility, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="11" />
+                                    </StackPanel>
                                     <TextBlock Grid.Column="3" Text="{x:Bind DateText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="4" Text="{x:Bind SizeText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
@@ -250,26 +313,37 @@
                     <!-- Grid View -->
                     <GridView
                         x:Name="EntriesGridView"
-                        Grid.Row="2"
+                        Grid.Row="3"
                         Visibility="Collapsed"
                         SelectionMode="Extended"
                         IsDoubleTapEnabled="True"
                         DoubleTapped="Entries_DoubleTapped"
-                        RightTapped="Entries_RightTapped">
+                        RightTapped="Entries_RightTapped"
+                        SelectionChanged="Entries_SelectionChanged"
+                        CanDragItems="True"
+                        DragItemsStarting="Entries_DragItemsStarting"
+                        DragItemsCompleted="Entries_DragItemsCompleted">
                         <GridView.ItemTemplate>
                             <DataTemplate x:DataType="local:DriveEntryViewModel">
                                 <Border Width="154" Height="154" Padding="10" Margin="4" CornerRadius="8"
                                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                        BorderThickness="1">
+                                        BorderBrush="{x:Bind DropHighlight, Mode=OneWay}"
+                                        BorderThickness="2"
+                                        Opacity="{x:Bind Opacity, Mode=OneWay}"
+                                        AllowDrop="{x:Bind IsFolder}"
+                                        DragEnter="EntryDropTarget_DragEnter"
+                                        DragOver="EntryDropTarget_DragOver"
+                                        DragLeave="EntryDropTarget_DragLeave"
+                                        Drop="EntryDropTarget_Drop">
                                     <Grid RowSpacing="8">
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="*" />
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
-                                        <Grid Grid.Row="0" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                                            <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="36" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                        <Grid Grid.Row="0" CornerRadius="6" Background="{x:Bind FolderTileBackground, Mode=OneWay}">
+                                            <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="36" Foreground="{x:Bind IconForeground, Mode=OneWay}" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                            <FontIcon Glyph="{x:Bind FolderBadgeGlyph, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="{x:Bind FolderBadgeVisibility, Mode=OneWay}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,8,8" />
                                             <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" Visibility="{x:Bind ThumbnailVisibility, Mode=OneWay}" />
                                         </Grid>
                                         <TextBlock Grid.Row="1" Text="{x:Bind Name}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
@@ -281,10 +355,11 @@
                     </GridView>
 
                     <!-- Empty Folder State -->
-                    <StackPanel x:Name="EmptyFolderPanel" Grid.Row="2" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+                    <StackPanel x:Name="EmptyFolderPanel" Grid.Row="3" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
+                                RightTapped="Entries_RightTapped">
                         <FontIcon Glyph="&#xE8B7;" FontSize="40" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                         <TextBlock Text="This folder is empty" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
-                        <TextBlock Text="Drop files here or use Upload files in the toolbar." Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="Drop files here or right-click for upload and folder actions." Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
                     </StackPanel>
                 </Grid>
 
@@ -353,9 +428,13 @@
                             <TextBlock Text="Trash" Style="{StaticResource TitleTextBlockStyle}" />
                             <TextBlock Text="Restore deleted files or permanently purge them." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
-                        <Button Grid.Column="1" Content="Empty trash" VerticalAlignment="Center" Click="EmptyTrash_Click" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Content="Restore selected" Click="RestoreTrashSelection_Click" />
+                            <Button Content="Purge selected" Click="PurgeTrashSelection_Click" />
+                            <Button Content="Empty trash" Click="EmptyTrash_Click" />
+                        </StackPanel>
                     </Grid>
-                    <ListView x:Name="TrashListView" Grid.Row="1">
+                    <ListView x:Name="TrashListView" Grid.Row="1" SelectionMode="Extended">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:TrashDto">
                                 <Grid Padding="8,10" ColumnSpacing="12">
@@ -465,13 +544,17 @@
                     Visibility="Collapsed"
                     IsExpanded="True">
                     <Expander.Header>
-                        <Grid>
+                        <Grid MinWidth="420">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="TransfersHeaderText" Text="Transfers" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            <Button Grid.Column="1" Content="Clear finished" Margin="0,0,8,0" Click="ClearFinishedTransfers_Click" />
+                            <Button Grid.Column="1" Content="Pause all" Margin="4,0" Click="PauseAllTransfers_Click" />
+                            <Button Grid.Column="2" Content="Resume all" Margin="4,0" Click="ResumeAllTransfers_Click" />
+                            <Button Grid.Column="3" Content="Clear finished" Margin="4,0" Click="ClearFinishedTransfers_Click" />
                         </Grid>
                     </Expander.Header>
                     <ListView x:Name="TransfersListView" MaxHeight="180" SelectionMode="None">
@@ -501,5 +584,57 @@
                 </Expander>
             </Grid>
         </NavigationView>
+
+        <!-- Full-window viewer overlay -->
+        <Grid x:Name="ViewerOverlay" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed" Background="#E6000000">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Padding="18,12" Background="#99000000" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Button x:Name="ViewerPrevBtn" Grid.Column="0" Content="‹" Width="36" Click="ViewerPrev_Click" ToolTipService.ToolTip="Previous viewable file" />
+                <Button x:Name="ViewerNextBtn" Grid.Column="1" Content="›" Width="36" Margin="6,0,0,0" Click="ViewerNext_Click" ToolTipService.ToolTip="Next viewable file" />
+                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <TextBlock x:Name="ViewerTitleText" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="ViewerSubtitleText" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="ViewerZoomOutBtn" Content="−" Width="34" Click="ViewerZoomOut_Click" ToolTipService.ToolTip="Zoom out" />
+                    <Button x:Name="ViewerZoomLabel" Content="100%" Width="58" Click="ViewerZoomReset_Click" ToolTipService.ToolTip="Reset zoom" />
+                    <Button x:Name="ViewerZoomInBtn" Content="+" Width="34" Click="ViewerZoomIn_Click" ToolTipService.ToolTip="Zoom in" />
+                    <Button x:Name="ViewerDownloadBtn" Content="Download" Click="ViewerDownload_Click" />
+                    <Button x:Name="ViewerStreamBtn" Content="Play externally" Click="ViewerStream_Click" />
+                    <Button x:Name="ViewerDetailsBtn" Content="Details" Click="ViewerDetails_Click" />
+                    <Button Content="✕" Width="36" Click="ViewerClose_Click" ToolTipService.ToolTip="Close (Esc)" />
+                </StackPanel>
+            </Grid>
+            <Border Grid.Row="1" Margin="34,20,34,28" CornerRadius="10" Background="#F0181818" BorderBrush="#44FFFFFF" BorderThickness="1">
+                <Grid x:Name="ViewerPanSurface" Background="Transparent"
+                      PointerPressed="ViewerSurface_PointerPressed"
+                      PointerMoved="ViewerSurface_PointerMoved"
+                      PointerReleased="ViewerSurface_PointerReleased"
+                      PointerCaptureLost="ViewerSurface_PointerReleased">
+                    <Image x:Name="ViewerImage" Stretch="Uniform" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                        <Image.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="ViewerScaleTransform" ScaleX="1" ScaleY="1" />
+                                <TranslateTransform x:Name="ViewerTranslateTransform" X="0" Y="0" />
+                            </TransformGroup>
+                        </Image.RenderTransform>
+                    </Image>
+                    <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
+                        <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
+                        <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />
+                        <TextBlock x:Name="ViewerMessageText" Text="Loading preview..." TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </Window>
