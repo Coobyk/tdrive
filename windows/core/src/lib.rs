@@ -242,6 +242,8 @@ pub enum CommandDto {
     },
     CreateSharedChannel {
         title: String,
+        #[serde(default)]
+        require_approval: bool,
     },
     EmptyTrash,
     OptimizeDrive,
@@ -383,9 +385,12 @@ impl From<CommandDto> for Command {
             CommandDto::SubmitPassword { password } => Command::SubmitPassword { password },
             CommandDto::ListChannels => Command::ListChannels,
             CommandDto::CreateChannel { title } => Command::CreateChannel { title },
-            CommandDto::CreateSharedChannel { title } => Command::CreateSharedChannel {
+            CommandDto::CreateSharedChannel {
                 title,
-                require_approval: false,
+                require_approval,
+            } => Command::CreateSharedChannel {
+                title,
+                require_approval,
             },
             CommandDto::EmptyTrash => Command::EmptyTrash,
             CommandDto::OptimizeDrive => Command::OptimizeDrive,
@@ -569,8 +574,11 @@ pub enum EventDto {
         hls_url: Option<String>,
         preview_url: Option<String>,
         mime_type: String,
+        ffmpeg_available: bool,
     },
     PlaybackPosition {
+        drive_id: i64,
+        object_id: String,
         position: Option<PlaybackPosition>,
     },
     DavUrl {
@@ -666,13 +674,23 @@ impl From<Event> for EventDto {
                 hls_url,
                 preview_url,
                 mime_type,
+                ffmpeg_available,
             } => Self::StreamUrl {
                 url,
                 hls_url,
                 preview_url,
                 mime_type,
+                ffmpeg_available,
             },
-            Event::PlaybackPosition { position } => Self::PlaybackPosition { position },
+            Event::PlaybackPosition {
+                drive_id,
+                object_id,
+                position,
+            } => Self::PlaybackPosition {
+                drive_id,
+                object_id,
+                position,
+            },
             Event::DavUrl { url } => Self::DavUrl { url },
             Event::MountState { dir } => Self::MountState {
                 dir: dir.map(|p| p.to_string_lossy().into_owned()),
@@ -889,6 +907,7 @@ mod tests {
             hls_url: Some("http://127.0.0.1:1/hls/tok/master.m3u8".into()),
             preview_url: Some("http://127.0.0.1:1/preview/tok".into()),
             mime_type: "video/x-matroska".into(),
+            ffmpeg_available: true,
         });
         let v = serde_json::to_value(stream).unwrap();
         assert_eq!(v["event"], "StreamUrl");
@@ -896,6 +915,8 @@ mod tests {
         assert!(v["hls_url"].is_string());
 
         let pos = EventDto::from(Event::PlaybackPosition {
+            drive_id: 7,
+            object_id: "f:10".into(),
             position: Some(PlaybackPosition {
                 drive_id: 7,
                 object_id: "f:10".into(),

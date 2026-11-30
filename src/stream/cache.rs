@@ -127,10 +127,11 @@ impl AccessState {
     }
 
     pub fn finish(&self, end: u64) {
-        let mut last = self.last_end.lock().unwrap();
-        if last.map_or(true, |old| end >= old) {
-            *last = Some(end);
-        }
+        // Seeks backwards must reset the cursor — otherwise warming the MP4
+        // tail would pin it at EOF and disable readahead for the whole
+        // playback. Concurrent players on one token can race this heuristic,
+        // which only costs or forgoes one speculative block.
+        *self.last_end.lock().unwrap() = Some(end);
     }
 }
 
@@ -319,5 +320,14 @@ mod tests {
         assert_eq!(parts[0].1.len(), TRANSPORT_BLOCK as usize);
         assert_eq!(parts[1].0, 1);
         assert_eq!(parts[1].1.len(), 25);
+    }
+
+    #[test]
+    fn backward_seek_resets_sequential_cursor() {
+        let state = AccessState::default();
+        state.finish(10 * TRANSPORT_BLOCK);
+        assert!(!state.is_sequential(0));
+        state.finish(TRANSPORT_BLOCK);
+        assert!(state.is_sequential(TRANSPORT_BLOCK));
     }
 }

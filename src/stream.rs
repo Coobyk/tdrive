@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use transmux::{
-    FfmpegTool, HlsCache, HLS_CACHE_BYTES, SystemRunner, TransmuxPlan, direct_container,
+    FfmpegTool, HLS_CACHE_BYTES, HlsCache, SystemRunner, TransmuxPlan, direct_container,
     generate_master_playlist, plan_from_probe, probe_input, run_transmux, transmux_container,
 };
 
@@ -105,16 +105,29 @@ impl Session {
         self.plaintext_size.max(0) as u64
     }
 
+    /// Stable identity of the bytes/container for cache reuse. Copies that
+    /// rebind the same Telegram bodies share transmux output; object ids do
+    /// not participate because they are namespace identity, not content.
     fn content_key(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.drive_id.to_le_bytes());
-        h.update(self.object_id.as_bytes());
+        h.update(transmux::extension(&self.name).as_bytes());
         h.update(self.plaintext_size.to_le_bytes());
         h.update([self.encrypted as u8]);
         for (id, size) in &self.parts {
             h.update(id.to_le_bytes());
             h.update(size.to_le_bytes());
         }
+        hex::encode(h.finalize())
+    }
+
+    /// Strong validator for this object representation. Unlike the shared
+    /// transmux cache key, it includes the namespace object id so a replaced
+    /// or copied object cannot be confused by cache validators.
+    fn entity_key(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(self.object_id.as_bytes());
+        h.update(self.content_key().as_bytes());
         hex::encode(h.finalize())
     }
 }
@@ -129,7 +142,7 @@ struct HlsManager {
 enum HlsJob {
     Running,
     Ready,
-    Failed(String),
+    Failed(String, u64),
 }
 
 impl HlsManager {
@@ -147,7 +160,6 @@ impl HlsManager {
         })
     }
 
-
     /// Start a transmux unless one is already running/complete for this
     /// content identity. The input is this server's tokenized plaintext
     /// stream URL, so ffmpeg sees one seekable HTTP file and TDE1 remains
@@ -159,10 +171,22 @@ impl HlsManager {
             return Ok(HlsJob::Ready);
         }
         if let Some(job) = self.jobs.lock().unwrap().get(&key).cloned() {
-            return match job {
-                HlsJob::Failed(e) => bail!(e),
-                job => Ok(job),
-            };
+            match job {
+                HlsJob::Failed(e, at) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    if now.saturating_sub(at) < 30 {
+                        bail!(e);
+                    }
+                    // A network-mounted input can fail transiently. Don't
+                    // pin the content identity forever, but back retries
+                    // off so an incompatible codec does not spin ffmpeg.
+                    self.jobs.lock().unwrap().remove(&key);
+                }
+                job => return Ok(job),
+            }
         }
         let tool = self
             .tool
@@ -181,10 +205,14 @@ impl HlsManager {
             })
             .await
             .map_err(|e| anyhow::anyhow!("transmux task join: {e}"));
+            let failed_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
             let outcome = match result {
                 Ok(Ok(())) => HlsJob::Ready,
-                Ok(Err(e)) => HlsJob::Failed(format!("{e:#}")),
-                Err(e) => HlsJob::Failed(format!("{e:#}")),
+                Ok(Err(e)) => HlsJob::Failed(format!("{e:#}"), failed_at),
+                Err(e) => HlsJob::Failed(format!("{e:#}"), failed_at),
             };
             manager.jobs.lock().unwrap().insert(key, outcome);
         });
@@ -192,23 +220,17 @@ impl HlsManager {
     }
 }
 
-fn run_hls_job(
-    tool: &FfmpegTool,
-    input_url: &str,
-    cache: &HlsCache,
-    key: &str,
-) -> Result<()> {
+fn run_hls_job(tool: &FfmpegTool, input_url: &str, cache: &HlsCache, key: &str) -> Result<()> {
     let runner = SystemRunner;
     let probe = probe_input(tool, &runner, input_url).ok().flatten();
     let plan = match &probe {
-        Some(p) => plan_from_probe(p)
-            .context("no copy-compatible h264/hevc video stream found")?,
+        Some(p) => plan_from_probe(p).context("no copy-compatible h264/hevc video stream found")?,
         None => TransmuxPlan::auto(),
     };
     let bit_rate = probe.as_ref().and_then(|p| p.bit_rate);
     let dir = cache.prepare(key, bit_rate)?;
-    let result = run_transmux(tool, &runner, input_url, &dir, &plan)
-        .and_then(|_| cache.finalize(key));
+    let result =
+        run_transmux(tool, &runner, input_url, &dir, &plan).and_then(|_| cache.finalize(key));
     if result.is_err() {
         cache.abandon(key);
     }
@@ -282,10 +304,7 @@ pub fn hls_url(token: &str) -> Result<String> {
 /// carries a video rendition.
 pub fn preview_url(token: &str) -> Result<String> {
     let server = SERVER.get().context("stream server not started")?;
-    Ok(format!(
-        "http://127.0.0.1:{}/preview/{token}",
-        server.port
-    ))
+    Ok(format!("http://127.0.0.1:{}/preview/{token}", server.port))
 }
 
 /// Extract the token from a stream URL returned by `open`.
@@ -302,6 +321,14 @@ pub fn needs_transmux(name: &str) -> bool {
 /// MIME mapping exposed for stream metadata events.
 pub fn mime_type(name: &str) -> String {
     mime_for(name)
+}
+
+/// Whether this server found ffmpeg on PATH or beside the executable.
+pub fn ffmpeg_available() -> bool {
+    SERVER
+        .get()
+        .map(|s| s.state.hls.tool.is_some())
+        .unwrap_or(false)
 }
 
 fn warm_mp4_index(state: &ConnState, remote: &Remote, token: &str) {
@@ -330,7 +357,11 @@ fn warm_mp4_index(state: &ConnState, remote: &Remote, token: &str) {
     });
 }
 
-async fn serve_conn(mut sock: tokio::net::TcpStream, state: ConnState, remote: Remote) -> Result<()> {
+async fn serve_conn(
+    mut sock: tokio::net::TcpStream,
+    state: ConnState,
+    remote: Remote,
+) -> Result<()> {
     let (req, _rest) = match http::read_head(&mut sock).await {
         Ok(r) => r,
         Err(_) => return http::reply(&mut sock, 400).await,
@@ -524,7 +555,7 @@ fn base_entity_headers(session: &Session) -> Vec<(String, String)> {
         ("Content-Type".into(), mime_for(&session.name)),
         ("Accept-Ranges".into(), "bytes".into()),
         ("Cache-Control".into(), "no-store".into()),
-        ("ETag".into(), format!("\"{}\"", session.content_key())),
+        ("ETag".into(), format!("\"{}\"", session.entity_key())),
     ];
     if session.upload_time > 0 {
         headers.push(("Last-Modified".into(), http_date(session.upload_time)));
@@ -583,10 +614,7 @@ async fn serve_preview(
     let headers = [
         ("Content-Type", "image/jpeg".to_string()),
         ("Cache-Control", "no-store".to_string()),
-        (
-            "ETag",
-            format!("\"{}-preview\"", session.content_key()),
-        ),
+        ("ETag", format!("\"{}-preview\"", session.entity_key())),
     ];
     http::respond_len(
         sock,
@@ -645,10 +673,7 @@ async fn serve_hls(
     }
 
     let encoded = urlencoding::encode(&session.name).to_string();
-    let input = format!(
-        "http://127.0.0.1:{}/stream/{token}/{encoded}",
-        state.port
-    );
+    let input = format!("http://127.0.0.1:{}/stream/{token}/{encoded}", state.port);
     let key = session.content_key();
     let job = match state.hls.ensure(&session, input) {
         Ok(job) => job,
@@ -656,7 +681,7 @@ async fn serve_hls(
             return http::respond(sock, 503, &[], e.to_string().as_bytes()).await;
         }
     };
-    if let HlsJob::Failed(e) = job {
+    if let HlsJob::Failed(e, _) = job {
         return http::respond(sock, 502, &[], e.as_bytes()).await;
     }
 
@@ -680,7 +705,7 @@ async fn serve_hls(
                 http::respond(sock, 503, &[("Retry-After", "1")], b"transmuxing").await
             }
             HlsJob::Ready => http::respond(sock, 404, &[], b"asset missing").await,
-            HlsJob::Failed(e) => http::respond(sock, 502, &[], e.as_bytes()).await,
+            HlsJob::Failed(e, _) => http::respond(sock, 502, &[], e.as_bytes()).await,
         };
     }
     let mime = match asset {
@@ -794,9 +819,9 @@ fn mime_for(name: &str) -> String {
         "tif" | "tiff" => "image/tiff",
         // Documents and text/code.
         "pdf" => "application/pdf",
-        "txt" | "md" | "log" | "rs" | "py" | "js" | "tsx" | "jsx" | "c" | "cc"
-        | "cpp" | "h" | "hpp" | "cs" | "java" | "kt" | "go" | "rb" | "php" | "swift"
-        | "sh" | "ps1" | "sql" | "toml" | "ini" | "cfg" => "text/plain; charset=utf-8",
+        "txt" | "md" | "log" | "rs" | "py" | "js" | "tsx" | "jsx" | "c" | "cc" | "cpp" | "h"
+        | "hpp" | "cs" | "java" | "kt" | "go" | "rb" | "php" | "swift" | "sh" | "ps1" | "sql"
+        | "toml" | "ini" | "cfg" => "text/plain; charset=utf-8",
         "json" => "application/json",
         "xml" => "application/xml",
         "html" | "htm" => "text/html; charset=utf-8",

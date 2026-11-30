@@ -355,9 +355,7 @@ pub fn run_transmux(
 /// is stable enough for players that require a master URI.
 pub fn generate_master_playlist(bit_rate: Option<u64>) -> String {
     let bandwidth = bit_rate.unwrap_or(1_000_000).clamp(100_000, 200_000_000);
-    format!(
-        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\nmedia.m3u8\n"
-    )
+    format!("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\nmedia.m3u8\n")
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -375,11 +373,19 @@ pub struct HlsCache {
     entries: Mutex<HashMap<String, CacheMeta>>,
 }
 
-/// Monotonic access counter. Wall-clock seconds are too coarse for the quick
-/// prepare/touch/finalize sequences players produce (and for tests).
+/// Monotonic, restart-comparable access counter. Wall-clock seconds are too
+/// coarse for quick prepare/touch/finalize sequences, so each second reserves
+/// about one million monotonic sub-ticks.
 fn access_tick() -> u64 {
-    static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    static TICK: Mutex<u64> = Mutex::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        << 20;
+    let mut tick = TICK.lock().unwrap();
+    *tick = (*tick + 1).max(now);
+    *tick
 }
 
 fn tree_size(dir: &Path) -> u64 {
@@ -530,16 +536,11 @@ mod tests {
                 args.to_vec(),
                 current_dir.map(|p| p.to_path_buf()),
             ));
-            Ok(self
-                .outputs
-                .lock()
-                .unwrap()
-                .pop()
-                .unwrap_or(ProcessOutput {
-                    success: true,
-                    stdout: b"ffmpeg version test".to_vec(),
-                    stderr: Vec::new(),
-                }))
+            Ok(self.outputs.lock().unwrap().pop().unwrap_or(ProcessOutput {
+                success: true,
+                stdout: b"ffmpeg version test".to_vec(),
+                stderr: Vec::new(),
+            }))
         }
     }
 
@@ -559,7 +560,11 @@ mod tests {
         let exe_dir = root.join("exe");
         std::fs::create_dir_all(&path_dir).unwrap();
         std::fs::create_dir_all(&exe_dir).unwrap();
-        let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let ffmpeg_name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
         let path_ff = path_dir.join(ffmpeg_name);
         let bundled_ff = exe_dir.join(ffmpeg_name);
         std::fs::write(&path_ff, b"x").unwrap();
@@ -577,7 +582,11 @@ mod tests {
         let root = tempdir("bundled");
         let exe_dir = root.join("exe");
         std::fs::create_dir_all(&exe_dir).unwrap();
-        let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let ffmpeg_name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
         let bundled_ff = exe_dir.join(ffmpeg_name);
         std::fs::write(&bundled_ff, b"x").unwrap();
         let runner = MockRunner::new(Vec::new());
@@ -605,10 +614,9 @@ mod tests {
 
     #[test]
     fn probe_plan_rejects_non_copy_video() {
-        let probe = parse_probe(
-            br#"{"streams":[{"index":0,"codec_type":"video","codec_name":"vp9"}]}"#,
-        )
-        .unwrap();
+        let probe =
+            parse_probe(br#"{"streams":[{"index":0,"codec_type":"video","codec_name":"vp9"}]}"#)
+                .unwrap();
         assert!(plan_from_probe(&probe).is_none());
     }
 

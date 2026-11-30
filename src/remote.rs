@@ -28,9 +28,13 @@ pub struct Remote {
     op_pace: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
 }
 
-/// Telegram download granularity — resume offsets and range reads must
-/// agree on the chunk size or skip math drifts.
+/// Telegram upload/download granularity for bulk transfer jobs.
 pub const BODY_CHUNK: i32 = 512 * 1024;
+
+/// Random-access range transport granularity. Streaming aligns its cache
+/// blocks to this size, so one cache miss is one Telegram download pass
+/// rather than two adjacent small-chunk passes.
+pub const RANGE_CHUNK: i32 = 1024 * 1024;
 
 impl Remote {
     pub fn new(
@@ -193,7 +197,7 @@ impl Remote {
         start: u64,
         end: u64,
     ) -> Result<Vec<u8>> {
-        const CHUNK: u64 = BODY_CHUNK as u64;
+        const CHUNK: u64 = RANGE_CHUNK as u64;
         let msgs = self
             .client
             .get_messages_by_id(*peer, &[msg_id as i32])

@@ -216,6 +216,7 @@ impl Worker {
             hls_url,
             preview_url,
             mime_type: stream::mime_type(&name),
+            ffmpeg_available: stream::ffmpeg_available(),
         });
         Ok(())
     }

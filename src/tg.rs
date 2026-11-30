@@ -437,8 +437,11 @@ pub enum Event {
         /// Best stored video preview frame endpoint, when a rendition exists.
         preview_url: Option<String>,
         mime_type: String,
+        ffmpeg_available: bool,
     },
     PlaybackPosition {
+        drive_id: i64,
+        object_id: String,
         position: Option<crate::playback::PlaybackPosition>,
     },
     DavUrl {
@@ -871,7 +874,11 @@ impl Worker {
                 object_id,
             } => {
                 let position = self.playback_positions.get(drive_id, &object_id);
-                self.emit(Event::PlaybackPosition { position });
+                self.emit(Event::PlaybackPosition {
+                    drive_id,
+                    object_id,
+                    position,
+                });
                 Ok(())
             }
             Command::SetPlaybackPosition {
@@ -880,6 +887,7 @@ impl Worker {
                 position_seconds,
                 duration_seconds,
             } => {
+                let event_object_id = object_id.clone();
                 match self.playback_positions.set(
                     drive_id,
                     object_id,
@@ -887,6 +895,8 @@ impl Worker {
                     duration_seconds,
                 ) {
                     Ok(position) => self.emit(Event::PlaybackPosition {
+                        drive_id,
+                        object_id: event_object_id,
                         position: Some(position),
                     }),
                     Err(e) => self.emit(Event::Error {
