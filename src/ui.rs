@@ -699,10 +699,14 @@ impl Root {
             Event::SyncState { active } => {
                 self.syncing = active;
             }
-            Event::MountState { dir } => {
+            Event::MountState { dir, error } => {
                 self.mount_dir = dir.map(|d| d.display().to_string());
-                if let Some(d) = &self.mount_dir {
+                if let Some(err) = error {
+                    self.status = format!("mount failed: {err}");
+                } else if let Some(d) = &self.mount_dir {
                     self.status = format!("mounted at {d}");
+                } else {
+                    self.status = "unmounted".into();
                 }
             }
             Event::DavUrl { url } => {

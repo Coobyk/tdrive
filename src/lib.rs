@@ -77,5 +77,9 @@ pub fn run() {
                 .unwrap();
                 cx.activate(true);
             });
+        #[cfg(windows)]
+        {
+            let _ = mountos::cleanup_recorded_mount();
+        }
     }
 }

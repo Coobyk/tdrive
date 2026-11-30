@@ -5,6 +5,11 @@ impl Worker {
     /// Apply a WebDAV write through the durable mount-write ops TDrive's
     /// mount emits (dcommit/relocate/harddel/fcommit).
     pub(super) async fn dav_write(&mut self, op: VfsOp) -> Result<()> {
+        ensure_mount_write_allowed(
+            self.channel_kind,
+            self.namespace.encfg.is_some(),
+            self.master_key.lock().unwrap().is_some(),
+        )?;
         match op {
             VfsOp::Mkdir { parent, name } => {
                 let op = ops::folder_commit(parent, name.trim());
@@ -109,13 +114,65 @@ impl Worker {
         );
         let session = fusefs::mount(fs, &dir)?;
         self.fuse_session = Some(session);
-        self.emit(Event::MountState { dir: Some(dir) });
+        self.emit(Event::MountState {
+            dir: Some(dir),
+            error: None,
+        });
         Ok(())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Attach the loopback DAV server as a Windows drive letter. The OS work
+    /// is blocking (service control, net.exe and verification polling), so it
+    /// runs off the Telegram command loop.
+    #[cfg(target_os = "windows")]
+    pub(super) async fn mount_drive(&mut self, target: PathBuf) -> Result<()> {
+        if self.windows_mount.is_some() {
+            anyhow::bail!("a Windows drive is already mounted");
+        }
+        dav::ensure_server(self.remote()?, self.cmd_tx.clone()).await;
+        let Some(url) = dav::url() else {
+            anyhow::bail!("loopback WebDAV server failed to start");
+        };
+        let target = target.to_string_lossy().into_owned();
+        let mounted =
+            tokio::task::spawn_blocking(move || crate::mountos::mount(&url, &target)).await??;
+        let location = mounted.location();
+        self.windows_mount = Some(mounted);
+        self.emit(Event::MountState {
+            dir: Some(location),
+            error: None,
+        });
+        self.emit(Event::Status {
+            message: crate::mountos::WINDOWS_MOUNT_NOTE.into(),
+        });
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     pub(super) async fn mount_drive(&mut self, _dir: PathBuf) -> Result<()> {
-        anyhow::bail!("mount requires FUSE (unix only)")
+        anyhow::bail!("mount is unsupported on this platform")
+    }
+
+    /// Release whichever OS mount is active. Returns whether one existed; the
+    /// caller decides whether the quiet no-op case still needs an event.
+    pub(super) async fn unmount_drive(&mut self) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            return Ok(self.fuse_session.take().is_some());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let Some(mount) = self.windows_mount.clone() else {
+                return Ok(false);
+            };
+            tokio::task::spawn_blocking(move || mount.unmount()).await??;
+            self.windows_mount = None;
+            return Ok(true);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            Ok(false)
+        }
     }
 
     /// Stream a logical file through the caller's channel in bounded plaintext chunks.
@@ -185,5 +242,36 @@ impl Worker {
         })?;
         self.emit(Event::StreamUrl { url });
         Ok(())
+    }
+}
+
+/// Mount writes are enabled only for personal drives whose plaintext policy is
+/// explicit: either the drive has no vault (plaintext is the format) or its
+/// vault is unlocked (writes can be encrypted). Shared drives never write.
+fn ensure_mount_write_allowed(
+    kind: DriveKind,
+    vault_configured: bool,
+    unlocked: bool,
+) -> Result<()> {
+    if !kind.is_personal() {
+        anyhow::bail!("shared drives are read-only over mounts");
+    }
+    if vault_configured && !unlocked {
+        anyhow::bail!("unlock the drive for a read-write mount");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_write_policy_matches_drive_and_vault() {
+        assert!(ensure_mount_write_allowed(DriveKind::Personal, false, false).is_ok());
+        assert!(ensure_mount_write_allowed(DriveKind::Personal, true, true).is_ok());
+        assert!(ensure_mount_write_allowed(DriveKind::Personal, true, false).is_err());
+        assert!(ensure_mount_write_allowed(DriveKind::Shared, false, false).is_err());
+        assert!(ensure_mount_write_allowed(DriveKind::Shared, true, true).is_err());
     }
 }

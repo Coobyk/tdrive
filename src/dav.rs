@@ -162,6 +162,20 @@ fn resolve_file<'a>(ns: &'a crate::project::Namespace, path: &str) -> Result<&'a
     }
 }
 
+fn lock_response(path: &str, token: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:owner><D:href>tdrive</D:href></D:owner><D:timeout>Second-600</D:timeout><D:locktoken><D:href>{token}</D:href></D:locktoken><D:lockroot><D:href>{}</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"#,
+        xml_escape(path)
+    )
+}
+
+fn proppatch_response(path: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:"><D:response><D:href>{}</D:href><D:propstat><D:prop><Z:Win32CreationTime/><Z:Win32LastModifiedTime/><Z:Win32FileAttributes/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+        xml_escape(path)
+    )
+}
+
 /// Route a write method to the worker via VfsOp and translate the result.
 async fn write_method(
     req: &http::Request,
@@ -266,8 +280,11 @@ async fn handle(mut sock: tokio::net::TcpStream, remote: Remote, cmd: CmdTx) -> 
                 &mut sock,
                 200,
                 &[
-                    ("DAV", "1"),
-                    ("Allow", "OPTIONS,PROPFIND,GET,HEAD,MKCOL,DELETE,MOVE,PUT"),
+                    ("DAV", "1,2"),
+                    (
+                        "Allow",
+                        "OPTIONS,PROPFIND,PROPPATCH,GET,HEAD,MKCOL,DELETE,MOVE,PUT,LOCK,UNLOCK",
+                    ),
                 ],
                 &[],
             )
@@ -362,7 +379,55 @@ async fn handle(mut sock: tokio::net::TcpStream, remote: Remote, cmd: CmdTx) -> 
             )
             .await
         }
+        "LOCK" => {
+            let token = format!("opaquelocktoken:{}", uuid::Uuid::new_v4());
+            let header_token = format!("<{token}>");
+            let body = lock_response(&req.path, &token);
+            http::respond(
+                &mut sock,
+                200,
+                &[
+                    ("Lock-Token", header_token.as_str()),
+                    ("Content-Type", "application/xml; charset=utf-8"),
+                ],
+                body.as_bytes(),
+            )
+            .await
+        }
+        "UNLOCK" => http::respond(&mut sock, 204, &[], &[]).await,
+        "PROPPATCH" => {
+            let body = proppatch_response(&req.path);
+            http::respond(
+                &mut sock,
+                207,
+                &[("Content-Type", "application/xml; charset=utf-8")],
+                body.as_bytes(),
+            )
+            .await
+        }
         "MKCOL" | "DELETE" | "MOVE" | "PUT" => write_method(&req, sock, rest, &remote, &cmd).await,
         _ => http::respond(&mut sock, 405, &[], &[]).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_webdav_lock_and_proppatch_shapes() {
+        let lock = lock_response("/dav/Docs/note.txt", "opaquelocktoken:test");
+        assert!(lock.contains("lockdiscovery"));
+        assert!(lock.contains("opaquelocktoken:test"));
+        assert!(lock.contains("/dav/Docs/note.txt"));
+        let patch = proppatch_response("/dav/Docs/note.txt");
+        for expected in [
+            "Win32CreationTime",
+            "Win32LastModifiedTime",
+            "Win32FileAttributes",
+            "HTTP/1.1 200 OK",
+        ] {
+            assert!(patch.contains(expected), "{expected}");
+        }
     }
 }

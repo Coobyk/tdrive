@@ -37,7 +37,7 @@ Files:
 
 Vault and mounts:
   tdrive vault status|unlock|lock
-  tdrive mount start <dir> | mount status | mount stop
+  tdrive mount start <dir-or-drive-letter> | mount status | mount stop
 
 Global flags: --json --drive-id <id|title> --yes --timeout <secs> --non-interactive
 Legacy drive selection flag: --drive <id|title>";

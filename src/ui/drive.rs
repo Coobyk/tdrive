@@ -259,7 +259,8 @@ impl Root {
                 if self.mount_dir.is_some() {
                     self.send(Command::Unmount);
                 } else {
-                    self.open_modal(Modal::Mount, "", "/mnt/tdrive", cx);
+                    let target = if cfg!(windows) { "T:" } else { "/mnt/tdrive" };
+                    self.open_modal(Modal::Mount, "", target, cx);
                 }
             }
             ToolAct::Limit => self.open_modal(Modal::UploadLimit, "", "3", cx),
