@@ -792,8 +792,10 @@ fn extract_zip_entries<F: Fn() -> bool>(
             continue;
         }
         let name = file.name().context("decode zip entry name")?.into_owned();
-        let rel =
-            sanitize_archive_path(&name).map_err(|e| anyhow!("unsafe zip entry {name}: {e}"))?;
+        let rel = match sanitize_archive_path(&name) {
+            Ok(rel) => rel,
+            Err(_) => continue,
+        };
         let rel = strip_archive_root(&rel, strip_root).to_string();
         let size = file.size();
         write_extracted_entry(&mut file, &rel, size, dir, encrypted, stats, cancel)?;
@@ -834,8 +836,10 @@ fn extract_tar_entries<F: Fn() -> bool>(
             .context("decode tar entry name")?
             .to_string_lossy()
             .into_owned();
-        let rel =
-            sanitize_archive_path(&name).map_err(|e| anyhow!("unsafe tar entry {name}: {e}"))?;
+        let rel = match sanitize_archive_path(&name) {
+            Ok(rel) => rel,
+            Err(_) => continue,
+        };
         let rel = strip_archive_root(&rel, strip_root).to_string();
         let size = entry.header().size().unwrap_or(0);
         write_extracted_entry(&mut entry, &rel, size, dir, encrypted, stats, cancel)?;
@@ -861,9 +865,6 @@ where
     F: Fn() -> bool,
 {
     let scan = scan_archive(archive_path)?;
-    if let Some(first) = scan.unsafe_entries.first() {
-        bail!("unsafe archive entry rejected: {first}");
-    }
     fs::create_dir_all(staging_parent)?;
     let dir = staging_parent.join(format!("tdrive-import-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir)?;
@@ -1229,29 +1230,8 @@ pub fn plan_import(
         } else if extract_archives && archive_format_from_extension(path).is_some() {
             plan.archives += 1;
             match scan_archive(path) {
-                Ok(scan) if scan.unsafe_entries.is_empty() => {
-                    add_archive_scan_to_plan(&mut plan, &mut logical, path, &scan, encrypted)
-                }
                 Ok(scan) => {
-                    plan_add_error(
-                        &mut plan,
-                        &archive_folder_name(path),
-                        format!(
-                            "unsafe archive entry {}, will upload as a file",
-                            scan.unsafe_entries
-                                .first()
-                                .map(String::as_str)
-                                .unwrap_or_default()
-                        ),
-                    );
-                    plan_file(&mut plan, metadata.len(), encrypted);
-                    logical.push(LogicalEntry {
-                        path: path
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "archive".into()),
-                        is_dir: false,
-                    });
+                    add_archive_scan_to_plan(&mut plan, &mut logical, path, &scan, encrypted)
                 }
                 Err(e) => {
                     plan_add_error(
@@ -2071,13 +2051,23 @@ mod tests {
         zip.start_file("../evil.txt", zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(b"evil").unwrap();
+        zip.start_file("safe.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"safe").unwrap();
         zip.finish().unwrap();
 
         let scan = scan_archive(&zip_path).unwrap();
         assert_eq!(scan.unsafe_entries.len(), 1);
-        let err = extract_archive_to_staging(&zip_path, temp.path(), false).unwrap_err();
-        assert!(err.to_string().contains("unsafe archive entry"));
+        let extraction = extract_archive_to_staging(&zip_path, temp.path(), false).unwrap();
+        assert_eq!(extraction.files, 1);
+        assert_eq!(fs::read(extraction.dir.join("safe.txt")).unwrap(), b"safe");
         assert!(!temp.path().join("evil.txt").exists());
+        assert!(!extraction.dir.join("evil.txt").exists());
+        let plan = plan_import(&[zip_path], true, false, &Namespace::new(), "");
+        assert_eq!(plan.files, 1);
+        assert_eq!(plan.bytes, 4);
+        assert_eq!(plan.error_count, 0);
+        fs::remove_dir_all(extraction.dir).unwrap();
     }
 
     #[test]
