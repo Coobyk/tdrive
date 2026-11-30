@@ -589,6 +589,9 @@ impl Namespace {
         if op.plaintext_size > 0 {
             entry.plaintext_size = op.plaintext_size;
         }
+        if !op.upload_uuid.is_empty() {
+            entry.upload_uuid = op.upload_uuid.clone();
+        }
     }
 
     /// `trash` apply: CAS on live dirent revision, record trash entry,
@@ -896,8 +899,8 @@ impl Namespace {
         self.trash.retain(|id, _| id != "f:0" && id != "d:0");
     }
 
-    /// Multipart parts in index order: (body msg_id, stored size).
-    pub fn part_sizes(&self, upload_uuid: &str) -> Vec<(i64, i64)> {
+    /// Multipart parts in index order: (part index, body msg_id, stored size).
+    pub fn part_entries(&self, upload_uuid: &str) -> Vec<(i32, i64, i64)> {
         let Some(g) = self.parts.get(upload_uuid) else {
             return Vec::new();
         };
@@ -907,7 +910,15 @@ impl Namespace {
             .map(|(pix, (id, sz))| (*pix, *id, *sz))
             .collect();
         by_pix.sort_by_key(|(pix, _, _)| *pix);
-        by_pix.iter().map(|(_, id, sz)| (*id, *sz)).collect()
+        by_pix
+    }
+
+    /// Multipart parts in index order: (body msg_id, stored size).
+    pub fn part_sizes(&self, upload_uuid: &str) -> Vec<(i64, i64)> {
+        self.part_entries(upload_uuid)
+            .into_iter()
+            .map(|(_, id, sz)| (id, sz))
+            .collect()
     }
 
     /// Body parts carrying a file's bytes, in read order:

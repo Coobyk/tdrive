@@ -298,6 +298,27 @@ impl Worker {
             },
             pending_uploads: pending,
         });
+        // Paused jobs intentionally do not count as pending auto-resume
+        // work, but they still need a transfer row so the user can resume
+        // or cancel them after a restart.
+        let paused_jobs: Vec<UploadJob> = self
+            .journal
+            .unfinished_uploads(id)
+            .into_iter()
+            .filter(|j| j.paused)
+            .cloned()
+            .collect();
+        for job in paused_jobs {
+            let transfer_id = upload_transfer_id(&job.upload_uuid);
+            self.paused_uploads.insert(transfer_id.clone());
+            self.emit(Event::Transfer(TransferUpdate {
+                id: transfer_id,
+                label: job.name.clone(),
+                sent: super::upload::uploaded_bytes(&job),
+                total: job.stored_size,
+                state: TransferState::Paused,
+            }));
+        }
         self.sync().await?;
         self.emit_vault_state();
 

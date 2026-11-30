@@ -1,6 +1,6 @@
+pub mod archive;
 #[cfg(feature = "gui")]
 mod assets;
-pub mod archive;
 mod cli;
 pub mod config;
 mod crypto;
@@ -24,6 +24,7 @@ mod tray;
 #[cfg(feature = "gui")]
 mod ui;
 pub mod updater;
+pub mod upload_queue;
 mod wire;
 
 #[cfg(feature = "gui")]

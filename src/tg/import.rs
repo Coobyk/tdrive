@@ -6,7 +6,7 @@ use crate::archive::{
     ImportExecutionSummary, ImportFailure, ImportPhase, ImportProgressUpdate, ImportSink,
     ImportSinkError,
 };
-use crate::journal::{PartReceipt, UploadJob};
+use crate::journal::{PartReceipt, UploadJob, source_identity};
 use crate::ops;
 use std::path::{Path, PathBuf};
 
@@ -82,22 +82,14 @@ impl ImportSink for TelegramImportSink {
                 ));
             }
             let key = uuid::Uuid::new_v4().to_string();
-            let result = if plaintext_size <= MAX_PART_BYTES {
-                let id = upload_transfer_id(&key);
-                Worker::upload_single_task(
-                    &ctx,
-                    id,
-                    path.clone(),
-                    name.clone(),
-                    parent,
-                    plaintext_size,
-                    encrypted,
-                    plaintext_size,
-                )
-                .await
+            let stored_size = if encrypted {
+                crypto::ciphertext_size(plaintext_size as u64) as i64
             } else {
-                let channel_id = ctx.peer.id.bare_id_unchecked();
-                let part_count = (plaintext_size + MAX_PART_BYTES - 1) / MAX_PART_BYTES;
+                plaintext_size
+            };
+            let multipart = stored_size > MAX_PART_BYTES;
+            let parts = if multipart {
+                let part_count = (stored_size + MAX_PART_BYTES - 1) / MAX_PART_BYTES;
                 if part_count as usize > MAX_PARTS {
                     return Err(ImportSinkError::new(
                         format!("file would exceed the {MAX_PARTS} part limit"),
@@ -105,34 +97,48 @@ impl ImportSink for TelegramImportSink {
                         false,
                     ));
                 }
-                let parts: Vec<PartReceipt> = (0..part_count as usize)
+                (0..part_count as usize)
                     .map(|i| {
                         let start = i as i64 * MAX_PART_BYTES;
                         PartReceipt {
                             index: i as i32,
                             msg_id: None,
-                            size: (plaintext_size - start).min(MAX_PART_BYTES),
+                            size: (stored_size - start).min(MAX_PART_BYTES),
+                            session: None,
                         }
                     })
-                    .collect();
-                let job = UploadJob {
-                    upload_uuid: key,
-                    channel_id,
-                    local_path: path.clone(),
-                    source_path: path.clone(),
-                    name: name.clone(),
-                    parent,
-                    stored_size: plaintext_size,
-                    plaintext_size,
-                    encrypted,
-                    parts,
-                    manifest_msg_id: None,
-                    started_at: ops::unix_now(),
-                };
-                if !encrypted {
-                    ctx.journal(Command::UploadJobStarted { job: job.clone() });
-                }
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let (source_size, source_mtime_secs, source_mtime_nanos) = source_identity(&path);
+            let job = UploadJob {
+                upload_uuid: key,
+                channel_id: ctx.peer.id.bare_id_unchecked(),
+                local_path: path.clone(),
+                source_path: path.clone(),
+                name: name.clone(),
+                parent,
+                stored_size,
+                plaintext_size,
+                source_size,
+                source_mtime_secs,
+                source_mtime_nanos,
+                encrypted,
+                enc_salt_b64: String::new(),
+                enc_header_b64: String::new(),
+                paused: false,
+                batch_id: String::new(),
+                parts,
+                single_session: None,
+                manifest_msg_id: None,
+                started_at: ops::unix_now(),
+            };
+            ctx.journal(Command::UploadJobStarted { job: job.clone() });
+            let result = if job.is_multipart() {
                 Worker::run_upload_task(&ctx, job).await
+            } else {
+                Worker::run_single_upload_task(&ctx, job).await
             };
             result.map_err(|e| {
                 if ctx.token.is_cancelled() {

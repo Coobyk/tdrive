@@ -10,12 +10,17 @@ use crate::crypto::{self, VaultConfig};
 use crate::dav;
 #[cfg(target_os = "linux")]
 use crate::fusefs;
-use crate::journal::{DownloadJob, Journal, PartReceipt, UploadJob};
+use crate::journal::{
+    DownloadJob, Journal, PartReceipt, TelegramUploadSession, UploadChunkReceipt, UploadJob,
+};
 use crate::ops::{self, VfsOp};
 use crate::project::Namespace;
 use crate::remote::Remote;
 use crate::sources as srcs;
 use crate::stream;
+use crate::upload_queue::{
+    UploadBatch, UploadBatchFile, UploadBatchState, UploadFileState, UploadQueue,
+};
 use crate::wire::{self, Op};
 use anyhow::{Context, Result, anyhow};
 use futures_util::FutureExt;
@@ -160,6 +165,21 @@ pub enum Command {
         items: Vec<PathBuf>,
         parent: String,
         wrap: Option<String>,
+    },
+    PauseUploadBatch {
+        id: String,
+    },
+    ResumeUploadBatch {
+        id: String,
+    },
+    CancelUploadBatch {
+        id: String,
+    },
+    RemoveUploadBatch {
+        id: String,
+    },
+    RetryUploadBatch {
+        id: String,
     },
     /// 7z-archive picked items, then upload the archive.
     UploadArchive {
@@ -414,14 +434,38 @@ pub enum Command {
         pix: i32,
         msg_id: i64,
     },
-    /// Insert a multipart job minted inside a detached transfer task.
+    /// Insert an upload job minted inside a detached transfer task.
     UploadJobStarted {
         job: UploadJob,
     },
+    /// Replace/create the MTProto upload session for a single body
+    /// (`part_index = -1`) or one multipart part. Critical callers carry an
+    /// acknowledgement so no chunk is sent before the session is durable.
+    UploadSessionPatch {
+        uuid: String,
+        part_index: i32,
+        session: TelegramUploadSession,
+        ack: Option<tokio::sync::oneshot::Sender<bool>>,
+    },
+    /// A Telegram upload chunk was accepted by the server. The sender waits
+    /// for `ack` so chunk receipts are durable before upload progress depends
+    /// on them across a restart.
+    UploadChunkConfirmed {
+        uuid: String,
+        part_index: i32,
+        receipt: UploadChunkReceipt,
+        ack: tokio::sync::oneshot::Sender<bool>,
+    },
     UploadJobPatch {
         uuid: String,
-        local_path: PathBuf,
+        local_path: Option<PathBuf>,
+        stored_size: Option<i64>,
+        parts: Option<Vec<PartReceipt>>,
+        enc_salt_b64: Option<String>,
+        enc_header_b64: Option<String>,
         manifest_msg_id: Option<i64>,
+        paused: Option<bool>,
+        ack: Option<tokio::sync::oneshot::Sender<bool>>,
     },
     DlConfirmed {
         file_id: String,
@@ -437,6 +481,23 @@ pub enum Command {
         title: String,
         kind: DriveKind,
     },
+    /// Scanner discovered one file belonging to a queued batch.
+    BatchFileDiscovered {
+        batch_id: String,
+        path: PathBuf,
+        parent: String,
+    },
+    BatchScanDone {
+        batch_id: String,
+        error: Option<String>,
+    },
+    /// Upload byte progress mirrored back through the worker so batch
+    /// aggregates stay owned in one place even though tasks emit UI events.
+    UploadFileProgress {
+        key: String,
+        sent: i64,
+        total: i64,
+    },
     TransferFailed {
         id: String,
         label: String,
@@ -451,6 +512,20 @@ pub struct TransferUpdate {
     pub sent: i64,
     pub total: i64,
     pub state: TransferState,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadBatchUpdate {
+    pub id: String,
+    pub state: UploadBatchState,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub failed_files: usize,
+    pub cancelled_files: usize,
+    pub total_bytes: i64,
+    pub sent_bytes: i64,
+    pub bytes_per_sec: i64,
+    pub files: Vec<UploadBatchFile>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +564,7 @@ pub enum Event {
         id: String,
         plan: ImportPlan,
     },
+    UploadBatch(UploadBatchUpdate),
     Error {
         context: &'static str,
         message: String,
@@ -696,7 +772,6 @@ pub fn spawn() -> Handle {
                 channel_kind: DriveKind::Personal,
                 paused_downloads: std::collections::HashSet::new(),
                 paused_uploads: std::collections::HashSet::new(),
-                single_uploads: std::collections::HashMap::new(),
                 cancelled: std::collections::HashSet::new(),
                 pending_optimize: Vec::new(),
                 reserved_names: std::collections::HashSet::new(),
@@ -714,6 +789,15 @@ pub fn spawn() -> Handle {
                         .unwrap_or_else(crate::config::default_upload_limit)
                         .max(1),
                 )),
+                upload_limit: config::AppConfig::load()
+                    .ok()
+                    .flatten()
+                    .map(|c| c.upload_limit)
+                    .unwrap_or_else(crate::config::default_upload_limit)
+                    .max(1),
+                upload_queue: UploadQueue::default(),
+                batch_meter: HashMap::new(),
+                vault_notify: Arc::new(tokio::sync::Notify::new()),
                 cancels: HashMap::new(),
                 last_live_sync: std::time::Instant::now() - std::time::Duration::from_secs(10),
                 journal_path: config::journal_path()
@@ -756,6 +840,7 @@ struct TransferCtx {
     cmd: mpsc::UnboundedSender<Command>,
     token: CancellationToken,
     upload_sem: Arc<tokio::sync::Semaphore>,
+    vault_notify: Arc<tokio::sync::Notify>,
 }
 
 impl TransferCtx {
@@ -770,6 +855,13 @@ impl TransferCtx {
             total,
             state,
         }));
+        if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(id) {
+            self.journal(Command::UploadFileProgress {
+                key: uuid,
+                sent,
+                total,
+            });
+        }
     }
     fn journal(&self, c: Command) {
         let _ = self.cmd.send(c);
@@ -779,6 +871,36 @@ impl TransferCtx {
     }
     async fn send_op(&self, header: &str) -> Result<i64> {
         self.remote.send_op(self.peer, header).await
+    }
+
+    /// Wait for vault unlock without failing a resumable encrypted transfer.
+    /// Cancellation still wins immediately; unlock wakes every waiting task.
+    async fn wait_for_master_key(&self) -> Result<[u8; crypto::MASTER_KEY_LEN]> {
+        if let Some(key) = self.remote.master_key() {
+            return Ok(key);
+        }
+        self.emit(Event::Status {
+            message: "encrypted upload waiting for vault unlock".into(),
+        });
+        loop {
+            tokio::select! {
+                _ = self.vault_notify.notified() => {
+                    if let Some(key) = self.remote.master_key() {
+                        return Ok(key);
+                    }
+                }
+                // notify_waiters carries no permit; the slow recheck closes
+                // the unlock-between-check-and-wait race without busy polling.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                    if let Some(key) = self.remote.master_key() {
+                        return Ok(key);
+                    }
+                }
+                _ = self.token.cancelled() => {
+                    anyhow::bail!("upload cancelled while waiting for vault unlock");
+                }
+            }
+        }
     }
 }
 
@@ -804,14 +926,8 @@ struct Worker {
     /// Paused downloads (transfer ids) — resume looks the job up
     /// in the journal, which still holds the destination.
     paused_downloads: std::collections::HashSet<String>,
-    /// Paused uploads (transfer ids) — suppress the unwind's failure
-    /// report; journaled ones restart from the journal, singles from
-    /// `single_uploads`.
+    /// Paused uploads (transfer ids) — resume restarts the journaled job.
     paused_uploads: std::collections::HashSet<String>,
-    /// uuid → (path, parent, picked name) for single-part uploads —
-    /// they're unjournaled, so pause keeps the restart intent here
-    /// for the session.
-    single_uploads: std::collections::HashMap<String, (PathBuf, String, String)>,
     /// User-cancelled ids — suppress the unwind's failure report the
     /// same way paused ids do.
     cancelled: std::collections::HashSet<String>,
@@ -834,6 +950,10 @@ struct Worker {
     /// command loop stays free instead of serializing RTTs.
     thumb_sem: Arc<tokio::sync::Semaphore>,
     upload_sem: Arc<tokio::sync::Semaphore>,
+    upload_limit: usize,
+    upload_queue: UploadQueue,
+    batch_meter: HashMap<String, (std::time::Instant, i64)>,
+    vault_notify: Arc<tokio::sync::Notify>,
     cancels: HashMap<String, CancellationToken>,
     last_live_sync: std::time::Instant,
     journal: Journal,
@@ -853,8 +973,12 @@ impl Worker {
         let _ = self.tx.try_send(ev);
     }
 
+    fn persist_journal(&self) -> Result<()> {
+        self.journal.save(&self.journal_path)
+    }
+
     fn save_journal(&self) {
-        if let Err(e) = self.journal.save(&self.journal_path) {
+        if let Err(e) = self.persist_journal() {
             self.emit(Event::Error {
                 context: "journal",
                 message: e.to_string(),
@@ -918,6 +1042,11 @@ impl Worker {
                 parent,
                 wrap,
             } => self.upload_items(items, parent, wrap).await,
+            Command::PauseUploadBatch { id } => self.pause_upload_batch(&id),
+            Command::ResumeUploadBatch { id } => self.resume_upload_batch(&id).await,
+            Command::CancelUploadBatch { id } => self.cancel_upload_batch(&id).await,
+            Command::RemoveUploadBatch { id } => self.remove_upload_batch(&id).await,
+            Command::RetryUploadBatch { id } => self.retry_upload_batch(&id).await,
             Command::UploadArchive {
                 items,
                 name,
@@ -943,6 +1072,7 @@ impl Worker {
             Command::SetUploadLimit { n } => {
                 let n = n.clamp(1, crate::config::MAX_UPLOAD_LIMIT);
                 self.upload_sem = Arc::new(tokio::sync::Semaphore::new(n));
+                self.upload_limit = n;
                 if let Ok(Some(mut cfg)) = config::AppConfig::load() {
                     cfg.upload_limit = n;
                     let _ = cfg.save();
@@ -959,7 +1089,7 @@ impl Worker {
             Command::Delete { obj } => self.delete(obj).await,
             Command::Restore { obj } => self.restore(obj).await,
             Command::Purge { obj } => self.purge(obj).await,
-            Command::Cancel { id } => self.cancel(&id),
+            Command::Cancel { id } => self.cancel(&id).await,
             Command::Unlock { password } => self.unlock(&password).await,
             Command::Lock => {
                 *self.master_key.lock().unwrap() = None;
@@ -1209,23 +1339,130 @@ impl Worker {
                 }
                 Ok(())
             }
-            Command::UploadJobPatch {
+            Command::UploadSessionPatch {
                 uuid,
-                local_path,
-                manifest_msg_id,
+                part_index,
+                session,
+                ack,
             } => {
+                let mut ok = false;
                 if let Some(j) = self
                     .journal
                     .uploads
                     .iter_mut()
                     .find(|j| j.upload_uuid == uuid)
                 {
-                    j.local_path = local_path;
+                    if part_index < 0 {
+                        j.single_session = Some(session);
+                        ok = true;
+                    } else if let Some(p) = j.parts.get_mut(part_index as usize) {
+                        p.session = Some(session);
+                        ok = true;
+                    }
+                }
+                if ok {
+                    if let Err(e) = self.persist_journal() {
+                        ok = false;
+                        self.emit(Event::Error {
+                            context: "journal",
+                            message: e.to_string(),
+                        });
+                    }
+                }
+                if let Some(ack) = ack {
+                    let _ = ack.send(ok);
+                }
+                Ok(())
+            }
+            Command::UploadChunkConfirmed {
+                uuid,
+                part_index,
+                receipt,
+                ack,
+            } => {
+                let mut ok = false;
+                if let Some(j) = self
+                    .journal
+                    .uploads
+                    .iter_mut()
+                    .find(|j| j.upload_uuid == uuid)
+                {
+                    let session = if part_index < 0 {
+                        j.single_session.as_mut()
+                    } else {
+                        j.parts
+                            .get_mut(part_index as usize)
+                            .and_then(|p| p.session.as_mut())
+                    };
+                    if let Some(session) = session {
+                        ok = session.record(receipt);
+                    }
+                }
+                if ok {
+                    if let Err(e) = self.persist_journal() {
+                        ok = false;
+                        self.emit(Event::Error {
+                            context: "journal",
+                            message: e.to_string(),
+                        });
+                    }
+                }
+                let _ = ack.send(ok);
+                Ok(())
+            }
+            Command::UploadJobPatch {
+                uuid,
+                local_path,
+                stored_size,
+                parts,
+                enc_salt_b64,
+                enc_header_b64,
+                manifest_msg_id,
+                paused,
+                ack,
+            } => {
+                let mut ok = false;
+                if let Some(j) = self
+                    .journal
+                    .uploads
+                    .iter_mut()
+                    .find(|j| j.upload_uuid == uuid)
+                {
+                    if let Some(path) = local_path {
+                        j.local_path = path;
+                    }
+                    if let Some(size) = stored_size {
+                        j.stored_size = size;
+                    }
+                    if let Some(receipts) = parts {
+                        j.parts = receipts;
+                    }
+                    if let Some(salt) = enc_salt_b64 {
+                        j.enc_salt_b64 = salt;
+                    }
+                    if let Some(header) = enc_header_b64 {
+                        j.enc_header_b64 = header;
+                    }
                     if let Some(id) = manifest_msg_id {
                         j.manifest_msg_id = Some(id);
                     }
+                    if let Some(p) = paused {
+                        j.paused = p;
+                    }
+                    ok = true;
                 }
-                self.save_journal();
+                if ok {
+                    if let Err(e) = self.persist_journal() {
+                        ok = false;
+                        self.emit(Event::Error {
+                            context: "journal",
+                            message: e.to_string(),
+                        });
+                    }
+                }
+                if let Some(ack) = ack {
+                    let _ = ack.send(ok);
+                }
                 Ok(())
             }
             Command::DlConfirmed { file_id, written } => {
@@ -1249,13 +1486,70 @@ impl Worker {
                 self.open_channel(id, access_hash, title, kind).await?;
                 self.list_channels().await
             }
+            Command::BatchFileDiscovered {
+                batch_id,
+                path,
+                parent,
+            } => {
+                if self
+                    .upload_queue
+                    .get(&batch_id)
+                    .is_none_or(|b| b.state.is_terminal())
+                {
+                    return Ok(());
+                }
+                let bytes_total = std::fs::metadata(&path)
+                    .map(|m| m.len() as i64)
+                    .unwrap_or(0);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unnamed".into());
+                let file = UploadBatchFile {
+                    key: uuid::Uuid::new_v4().to_string(),
+                    path,
+                    parent,
+                    name,
+                    state: UploadFileState::Pending,
+                    bytes_total,
+                    bytes_sent: 0,
+                    error: None,
+                };
+                self.upload_queue.add_file(&batch_id, file)?;
+                self.emit_batch_update(&batch_id);
+                self.pump_batch_files(&batch_id).await?;
+                Ok(())
+            }
+            Command::BatchScanDone { batch_id, error } => {
+                self.upload_queue.scan_done(&batch_id, error.clone())?;
+                if let Some(error) = error {
+                    self.emit(Event::Error {
+                        context: "upload",
+                        message: error,
+                    });
+                }
+                self.finish_batch_if_ready(&batch_id).await?;
+                Ok(())
+            }
+            Command::UploadFileProgress { key, sent, total } => {
+                if let Some(batch_id) = self.upload_queue.file_progress(&key, sent, total) {
+                    self.emit_batch_update(&batch_id);
+                }
+                Ok(())
+            }
             Command::TransferDone { id } => {
                 self.cancels.remove(&id);
                 match parse_transfer_id(&id) {
                     Some(TransferTarget::Upload(uuid)) => {
                         self.journal.uploads.retain(|j| j.upload_uuid != uuid);
-                        self.single_uploads.remove(&uuid);
                         self.paused_uploads.remove(&id);
+                        if let Ok(Some(batch_id)) =
+                            self.upload_queue
+                                .mark_file(&uuid, UploadFileState::Done, None)
+                        {
+                            self.pump_batch_files(&batch_id).await?;
+                            self.finish_batch_if_ready(&batch_id).await?;
+                        }
                     }
                     Some(TransferTarget::Download(fid)) => {
                         self.journal.downloads.retain(|j| j.file_id != fid)
@@ -1271,10 +1565,25 @@ impl Worker {
                 // Paused state the pause() handler already set.
                 let suspended =
                     self.paused_downloads.contains(&id) || self.paused_uploads.contains(&id);
-                if !suspended && !self.cancelled.remove(&id) {
-                    if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(&id) {
-                        self.single_uploads.remove(&uuid);
+                let was_cancelled = self.cancelled.remove(&id);
+                if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(&id) {
+                    let state = if suspended {
+                        UploadFileState::Paused
+                    } else if was_cancelled {
+                        UploadFileState::Cancelled
+                    } else {
+                        UploadFileState::Failed
+                    };
+                    if let Ok(Some(batch_id)) = self.upload_queue.mark_file(
+                        &uuid,
+                        state,
+                        (!suspended && !was_cancelled).then(|| err.clone()),
+                    ) {
+                        self.pump_batch_files(&batch_id).await?;
+                        self.finish_batch_if_ready(&batch_id).await?;
                     }
+                }
+                if !suspended && !was_cancelled {
                     self.emit(Event::Error {
                         context: "transfer",
                         message: format!("{label}: {err}"),
@@ -1301,6 +1610,7 @@ impl Worker {
             cmd: self.cmd_tx.clone(),
             token,
             upload_sem: self.upload_sem.clone(),
+            vault_notify: self.vault_notify.clone(),
         })
     }
 
@@ -1401,23 +1711,18 @@ impl Worker {
     /// Pause suspends the transfer but keeps journal state, unlike cancel
     /// which discards it — the same distinction TDrive makes.
     async fn pause(&mut self, id: &str) -> Result<()> {
-        // Singles aren't journaled — restart intent lives in
-        // single_uploads. Only an upload with neither handle degrades
-        // to cancel.
         if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(id) {
-            let resumable = self.journal.uploads.iter().any(|j| j.upload_uuid == uuid)
-                || self.single_uploads.contains_key(&uuid);
-            if !resumable {
-                return self.cancel(id);
-            }
+            let Some(job) = self
+                .journal
+                .uploads
+                .iter_mut()
+                .find(|j| j.upload_uuid == uuid)
+            else {
+                return self.cancel(id).await;
+            };
+            job.paused = true;
             self.paused_uploads.insert(id.to_string());
-            // Free the picked name — the task died before its op
-            // could publish, so resume should land the same name
-            // instead of "name (1)".
-            if let Some((_, parent, name)) = self.single_uploads.get(&uuid) {
-                let key = format!("{parent}\0{name}");
-                self.reserved_names.remove(&key);
-            }
+            self.save_journal();
         }
         if let Some(token) = self.cancels.remove(id) {
             // Drop the cancelled token — resume must mint a fresh one or
@@ -1440,12 +1745,53 @@ impl Worker {
     async fn resume(&mut self, id: &str) -> Result<()> {
         match parse_transfer_id(id) {
             Some(TransferTarget::Upload(uuid)) => {
-                if self.paused_uploads.remove(id) {
-                    if let Some((path, parent, _)) = self.single_uploads.remove(&uuid) {
-                        return self.upload_keyed(path, parent, uuid).await;
+                if !self.paused_uploads.remove(id) {
+                    return Err(anyhow!("nothing to resume"));
+                }
+                let Some(mut job) = self
+                    .journal
+                    .uploads
+                    .iter()
+                    .find(|j| j.upload_uuid == uuid)
+                    .cloned()
+                else {
+                    return Err(anyhow!("nothing to resume"));
+                };
+                if !job.source_identity_matches() {
+                    self.paused_uploads.insert(id.to_string());
+                    return Err(anyhow!(
+                        "upload source changed or is missing — restore it before resuming"
+                    ));
+                }
+                job.paused = false;
+                if let Some(stored) = self
+                    .journal
+                    .uploads
+                    .iter_mut()
+                    .find(|j| j.upload_uuid == uuid)
+                {
+                    stored.paused = false;
+                }
+                self.save_journal();
+                let name = job.name.clone();
+                let spawned = if job.is_multipart() {
+                    self.spawn_cancellable(id, &name, move |ctx| async move {
+                        Self::run_upload_task(&ctx, job).await
+                    })
+                } else {
+                    self.spawn_cancellable(id, &name, move |ctx| async move {
+                        Self::run_single_upload_task(&ctx, job).await
+                    })
+                };
+                if spawned.is_ok() {
+                    if let Ok(Some(batch_id)) =
+                        self.upload_queue
+                            .mark_file(&uuid, UploadFileState::Active, None)
+                    {
+                        self.emit_batch_update(&batch_id);
                     }
                 }
-                self.resume_uploads().await
+                spawned
             }
             Some(TransferTarget::Download(file_id)) => {
                 if !self.paused_downloads.remove(id) {
@@ -1471,7 +1817,7 @@ impl Worker {
         }
     }
 
-    fn cancel(&mut self, id: &str) -> Result<()> {
+    async fn cancel(&mut self, id: &str) -> Result<()> {
         if let Some(token) = self.cancels.get(id) {
             token.cancel();
         }
@@ -1480,12 +1826,8 @@ impl Worker {
                 self.reserved_names
                     .remove(&format!("{}\0{}", job.parent, job.name));
             }
-            self.journal.uploads.retain(|j| j.upload_uuid != uuid);
-            if let Some((_, parent, name)) = self.single_uploads.remove(&uuid) {
-                self.reserved_names.remove(&format!("{parent}\0{name}"));
-            }
+            self.discard_upload_job(&uuid).await?;
             self.paused_uploads.remove(id);
-            self.save_journal();
         }
         if let Some(TransferTarget::Download(fid)) = parse_transfer_id(id) {
             let dest = self

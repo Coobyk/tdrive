@@ -39,6 +39,7 @@ impl Worker {
         .await??;
         *self.master_key.lock().unwrap() = Some(key);
         self.emit_vault_state();
+        self.vault_notify.notify_waiters();
         Ok(())
     }
 
@@ -58,6 +59,7 @@ impl Worker {
         self.send_and_project(&op).await?;
         *self.master_key.lock().unwrap() = Some(master);
         self.emit_vault_state();
+        self.vault_notify.notify_waiters();
         Ok(())
     }
 }

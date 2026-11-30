@@ -2238,7 +2238,7 @@ mod tests {
         fs::write(root.join("a.txt"), b"a").unwrap();
         fs::write(root.join("b.txt"), b"b").unwrap();
         let mut ns = namespace_with_folder("d:dest", "d:root", "root");
-        let file_op = ops::file_upload("d:root", "a.txt", 1, false, 0);
+        let file_op = ops::file_upload("d:root", "a.txt", 1, false, 0, "upload-a");
         assert!(ns.apply_message(2, &wire::format(&file_op)));
         let mut sink = MockSink::default();
         let summary = execute_folder_import(
@@ -2269,7 +2269,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("a.txt"), b"a").unwrap();
         let mut ns = namespace_with_folder("d:dest", "d:root", "root");
-        let file_op = ops::file_upload("d:root", "a.txt", 1, false, 0);
+        let file_op = ops::file_upload("d:root", "a.txt", 1, false, 0, "upload-a");
         assert!(ns.apply_message(2, &wire::format(&file_op)));
         let mut sink = MockSink::default();
         let summary = execute_folder_import(

@@ -395,6 +395,11 @@ pub fn parse(raw: &str) -> Result<Op, WireError> {
         OpType::FileUpload => {
             set_parent(&mut op, get("p"))?;
             set_name(&mut op, get("n"))?;
+            // Newer resumable uploads tag single bodies with their upload
+            // uuid so a post-restart scan can reconcile an uncertain send.
+            if !get("u").is_empty() {
+                op.upload_uuid = get("u").to_string();
+            }
         }
         OpType::Meta => {
             set_obj(&mut op, get("obj"), FILE_ID_PREFIX)?;
@@ -608,6 +613,9 @@ pub fn format(op: &Op) -> String {
     match op_type {
         OpType::FileUpload => {
             let _ = write!(b, "|p={}|n={}", op.parent, query_escape(&op.name));
+            if !op.upload_uuid.is_empty() {
+                let _ = write!(b, "|u={}", op.upload_uuid);
+            }
             append_file_attrs(&mut b, op);
         }
         OpType::Meta => {

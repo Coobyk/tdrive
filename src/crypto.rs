@@ -302,11 +302,45 @@ impl VaultConfig {
 
 // ---------------- TDE1 stream ----------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tde1Header {
     pub salt: [u8; 16],
     pub nonce_prefix: [u8; NONCE_PREFIX_LEN],
     pub plaintext_size: u64,
+}
+
+/// Mint a fresh randomized TDE1 header for `plaintext_size`.
+pub fn new_tde1_header(plaintext_size: u64) -> Result<Tde1Header> {
+    if plaintext_size > MAX_PLAINTEXT {
+        bail!("crypto: plaintext size out of range");
+    }
+    let mut salt = [0u8; 16];
+    rand::fill(&mut salt);
+    let mut nonce_prefix = [0u8; NONCE_PREFIX_LEN];
+    rand::fill(&mut nonce_prefix);
+    Ok(Tde1Header {
+        salt,
+        nonce_prefix,
+        plaintext_size,
+    })
+}
+
+/// Serialize the exact 50-byte stream header. Persisting these bytes makes
+/// re-encryption deterministic across restarts without persisting key material.
+pub fn encode_tde1_header(h: &Tde1Header) -> [u8; HEADER_LEN] {
+    let mut out = [0u8; HEADER_LEN];
+    out[..4].copy_from_slice(b"TDE1");
+    out[4] = 0;
+    out[5] = CHUNK_EXP;
+    out[6..22].copy_from_slice(&h.salt);
+    out[22..42].copy_from_slice(&h.nonce_prefix);
+    out[42..50].copy_from_slice(&h.plaintext_size.to_le_bytes());
+    out
+}
+
+/// Parse and validate a persisted 50-byte TDE1 header.
+pub fn decode_tde1_header(bytes: &[u8]) -> Result<Tde1Header> {
+    parse_header(bytes)
 }
 
 /// Ciphertext size for a given plaintext length, including header and tags.
@@ -547,30 +581,29 @@ pub fn encrypt_bytes(master: &[u8; MASTER_KEY_LEN], plaintext: &[u8]) -> Result<
     Ok(out)
 }
 
-/// Encrypt a plaintext file to a TDE1 ciphertext file. Returns the stored
-/// (ciphertext) size.
-pub fn encrypt_file(master: &[u8; MASTER_KEY_LEN], pt_path: &Path, ct_path: &Path) -> Result<u64> {
+/// Encrypt a plaintext file under a caller-supplied TDE1 header. Reusing a
+/// persisted header reproduces the identical ciphertext stream for identical
+/// plaintext and master key, which is what makes encrypted byte-level upload
+/// resume safe.
+pub fn encrypt_file_with_header(
+    master: &[u8; MASTER_KEY_LEN],
+    pt_path: &Path,
+    ct_path: &Path,
+    header: &Tde1Header,
+) -> Result<u64> {
     let plaintext_size = std::fs::metadata(pt_path)?.len();
     if plaintext_size > MAX_PLAINTEXT {
         bail!("crypto: plaintext size out of range");
     }
-    let mut salt = [0u8; 16];
-    rand::fill(&mut salt);
-    let mut nonce_prefix = [0u8; NONCE_PREFIX_LEN];
-    rand::fill(&mut nonce_prefix);
-    let key = derive_file_key(master, &salt);
+    if plaintext_size != header.plaintext_size {
+        bail!("crypto: plaintext size does not match TDE1 header");
+    }
+    let key = derive_file_key(master, &header.salt);
     let aead = XChaCha20Poly1305::new_from_slice(&key).context("crypto: key")?;
 
     let mut src = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(pt_path)?);
     let mut dst = std::fs::File::create(ct_path)?;
-    let mut header = Vec::with_capacity(HEADER_LEN);
-    header.extend_from_slice(b"TDE1");
-    header.push(0);
-    header.push(CHUNK_EXP);
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&nonce_prefix);
-    header.extend_from_slice(&plaintext_size.to_le_bytes());
-    dst.write_all(&header)?;
+    dst.write_all(&encode_tde1_header(header))?;
 
     let chunks = chunk_count(plaintext_size);
     for i in 0..chunks {
@@ -583,7 +616,7 @@ pub fn encrypt_file(master: &[u8; MASTER_KEY_LEN], pt_path: &Path, ct_path: &Pat
         let mut buf = vec![0u8; want];
         src.read_exact(&mut buf)?;
         let counter = (i as u32) | if is_final { FINAL_BIT } else { 0 };
-        let nonce = chunk_nonce(&nonce_prefix, counter);
+        let nonce = chunk_nonce(&header.nonce_prefix, counter);
         let ct = aead
             .encrypt(
                 <&XNonce>::try_from(&nonce[..]).expect("nonce"),
@@ -594,6 +627,15 @@ pub fn encrypt_file(master: &[u8; MASTER_KEY_LEN], pt_path: &Path, ct_path: &Pat
     }
     dst.sync_all()?;
     Ok(HEADER_LEN as u64 + plaintext_size + TAG_LEN as u64 * chunks)
+}
+
+/// Encrypt a plaintext file to a TDE1 ciphertext file. Returns the stored
+/// (ciphertext) size.
+#[cfg(test)]
+pub fn encrypt_file(master: &[u8; MASTER_KEY_LEN], pt_path: &Path, ct_path: &Path) -> Result<u64> {
+    let plaintext_size = std::fs::metadata(pt_path)?.len();
+    let header = new_tde1_header(plaintext_size)?;
+    encrypt_file_with_header(master, pt_path, ct_path, &header)
 }
 
 #[cfg(test)]
@@ -691,6 +733,26 @@ mod tests {
         let out = dir.join("o");
         let n = decrypt_file(&master, &ct, &out).unwrap();
         assert_eq!(n, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn persisted_header_reproduces_identical_ciphertext() {
+        let master = [5u8; MASTER_KEY_LEN];
+        let dir = std::env::temp_dir().join(format!("tde1-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pt = dir.join("plain.bin");
+        let c1 = dir.join("one.bin");
+        let c2 = dir.join("two.bin");
+        let data: Vec<u8> = (0..90_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&pt, &data).unwrap();
+        let header = new_tde1_header(data.len() as u64).unwrap();
+        let encoded = encode_tde1_header(&header);
+        let decoded = decode_tde1_header(&encoded).unwrap();
+        assert_eq!(decoded, header);
+        encrypt_file_with_header(&master, &pt, &c1, &header).unwrap();
+        encrypt_file_with_header(&master, &pt, &c2, &decoded).unwrap();
+        assert_eq!(std::fs::read(&c1).unwrap(), std::fs::read(&c2).unwrap());
         std::fs::remove_dir_all(&dir).ok();
     }
 

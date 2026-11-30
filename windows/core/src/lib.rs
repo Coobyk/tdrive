@@ -19,6 +19,7 @@ use tdrive::playback::PlaybackPosition;
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
 use tdrive::sources::{SourceCandidate, SourceConnection, SourceMediaPage, SourceOrganization, SourcePeerKind, SourceTopicPage};
 use tdrive::tg::{self, ChannelInfo, Command, DriveKind, Event, TransferState};
+use tdrive::upload_queue::{UploadBatchFile, UploadBatchState, UploadFileState};
 
 struct CoreRuntime {
     tx: tokio::sync::mpsc::UnboundedSender<Command>,
@@ -247,6 +248,41 @@ impl From<ArchiveImportModeDto> for ArchiveImportMode {
     }
 }
 
+fn batch_state_str(state: UploadBatchState) -> &'static str {
+    state.as_str()
+}
+
+fn file_state_str(state: UploadFileState) -> &'static str {
+    state.as_str()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadBatchFileDto {
+    pub key: String,
+    pub path: String,
+    pub parent: String,
+    pub name: String,
+    pub state: &'static str,
+    pub bytes_total: i64,
+    pub bytes_sent: i64,
+    pub error: Option<String>,
+}
+
+impl From<UploadBatchFile> for UploadBatchFileDto {
+    fn from(f: UploadBatchFile) -> Self {
+        Self {
+            key: f.key,
+            path: f.path.to_string_lossy().into_owned(),
+            parent: f.parent,
+            name: f.name,
+            state: file_state_str(f.state),
+            bytes_total: f.bytes_total,
+            bytes_sent: f.bytes_sent,
+            error: f.error,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FolderCollisionPolicyDto {
@@ -289,6 +325,20 @@ impl From<FileCollisionPolicyDto> for FileCollisionPolicy {
             FileCollisionPolicyDto::KeepBoth => Self::KeepBoth,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadBatchDto {
+    pub id: String,
+    pub state: &'static str,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub failed_files: usize,
+    pub cancelled_files: usize,
+    pub total_bytes: i64,
+    pub sent_bytes: i64,
+    pub bytes_per_sec: i64,
+    pub files: Vec<UploadBatchFileDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -336,6 +386,21 @@ pub enum CommandDto {
         parent: String,
         #[serde(default)]
         wrap: Option<String>,
+    },
+    PauseUploadBatch {
+        id: String,
+    },
+    ResumeUploadBatch {
+        id: String,
+    },
+    CancelUploadBatch {
+        id: String,
+    },
+    RemoveUploadBatch {
+        id: String,
+    },
+    RetryUploadBatch {
+        id: String,
     },
     UploadArchive {
         items: Vec<String>,
@@ -587,6 +652,11 @@ impl From<CommandDto> for Command {
                 parent,
                 wrap,
             },
+            CommandDto::PauseUploadBatch { id } => Command::PauseUploadBatch { id },
+            CommandDto::ResumeUploadBatch { id } => Command::ResumeUploadBatch { id },
+            CommandDto::CancelUploadBatch { id } => Command::CancelUploadBatch { id },
+            CommandDto::RemoveUploadBatch { id } => Command::RemoveUploadBatch { id },
+            CommandDto::RetryUploadBatch { id } => Command::RetryUploadBatch { id },
             CommandDto::UploadArchive {
                 items,
                 name,
@@ -892,6 +962,9 @@ pub enum EventDto {
         id: String,
         plan: ImportPlan,
     },
+    UploadBatch {
+        batch: UploadBatchDto,
+    },
     Error {
         context: &'static str,
         message: String,
@@ -1070,6 +1143,20 @@ impl From<Event> for EventDto {
                 failures: s.failures.into_iter().map(ImportFailureDto::from).collect(),
             },
             Event::ImportPlan { id, plan } => Self::ImportPlan { id, plan },
+            Event::UploadBatch(b) => Self::UploadBatch {
+                batch: UploadBatchDto {
+                    id: b.id,
+                    state: batch_state_str(b.state),
+                    total_files: b.total_files,
+                    completed_files: b.completed_files,
+                    failed_files: b.failed_files,
+                    cancelled_files: b.cancelled_files,
+                    total_bytes: b.total_bytes,
+                    sent_bytes: b.sent_bytes,
+                    bytes_per_sec: b.bytes_per_sec,
+                    files: b.files.into_iter().map(UploadBatchFileDto::from).collect(),
+                },
+            },
             Event::Error { context, message } => Self::Error { context, message },
             Event::VaultState {
                 configured,
@@ -1323,6 +1410,11 @@ mod tests {
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
             r#"{"cmd":"ImportArchive","path":"C:\\photos.zip","parent":"","mode":"extract","folder_policy":"merge","file_policy":"skip"}"#,
             r#"{"cmd":"PlanImport","id":"plan-1","paths":["C:\\photos.zip"],"parent":"","extract_archives":true}"#,
+            r#"{"cmd":"PauseUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"ResumeUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"CancelUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"RemoveUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"RetryUploadBatch","id":"batch-1"}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"GetPlaybackPosition","drive_id":7,"object_id":"f:10"}"#,
             r#"{"cmd":"SetPlaybackPosition","drive_id":7,"object_id":"f:10","position_seconds":12.5,"duration_seconds":100.0}"#,
@@ -1409,6 +1501,37 @@ mod tests {
         assert_eq!(v["total_files"], 4);
         assert_eq!(v["completed_bytes"], 40);
         assert_eq!(v["active_file"], "Photos/a.jpg");
+    }
+
+    #[test]
+    fn upload_batch_event_serializes_progress_state() {
+        let ev = EventDto::from(Event::UploadBatch(tg::UploadBatchUpdate {
+            id: "batch-1".into(),
+            state: UploadBatchState::Active,
+            total_files: 2,
+            completed_files: 1,
+            failed_files: 0,
+            cancelled_files: 0,
+            total_bytes: 200,
+            sent_bytes: 150,
+            bytes_per_sec: 50,
+            files: vec![UploadBatchFile {
+                key: "file-key".into(),
+                path: PathBuf::from("C:\\a.txt"),
+                parent: String::new(),
+                name: "a.txt".into(),
+                state: UploadFileState::Done,
+                bytes_total: 100,
+                bytes_sent: 100,
+                error: None,
+            }],
+        }));
+        let v: serde_json::Value = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["event"], "UploadBatch");
+        assert_eq!(v["batch"]["state"], "active");
+        assert_eq!(v["batch"]["completed_files"], 1);
+        assert_eq!(v["batch"]["bytes_per_sec"], 50);
+        assert_eq!(v["batch"]["files"][0]["state"], "done");
     }
 
     #[test]

@@ -668,10 +668,7 @@ impl Root {
                         "importing {}/{} files — {file}",
                         u.completed_files, u.total_files
                     ),
-                    None => format!(
-                        "importing {}/{} files",
-                        u.completed_files, u.total_files
-                    ),
+                    None => format!("importing {}/{} files", u.completed_files, u.total_files),
                 };
             }
             Event::ImportFinished(s) => {
@@ -695,6 +692,15 @@ impl Root {
                     plan.files,
                     plan.folders,
                     plan.collisions.folder_collisions + plan.collisions.file_collisions
+                );
+            }
+            Event::UploadBatch(b) => {
+                self.status = format!(
+                    "upload batch {}: {}/{} files, {} B/s",
+                    b.state.as_str(),
+                    b.completed_files,
+                    b.total_files,
+                    b.bytes_per_sec
                 );
             }
             Event::VaultState {
