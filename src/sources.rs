@@ -213,7 +213,6 @@ pub fn new_generation() -> String {
     hex::encode(rand::random::<[u8; 16]>())
 }
 
-
 pub fn sort_connections(sources: &mut [SourceConnection]) {
     sources.sort_by(|a, b| {
         a.title
@@ -257,7 +256,11 @@ impl SourcesStore {
 
     /// Insert or refresh a connection. Reconnecting an already-connected peer
     /// is idempotent and keeps its existing generation.
-    pub fn connect(&mut self, mut candidate: SourceCandidate, public_resolved: bool) -> SourceConnection {
+    pub fn connect(
+        &mut self,
+        mut candidate: SourceCandidate,
+        public_resolved: bool,
+    ) -> SourceConnection {
         if let Some(existing) = self.connection_mut(candidate.kind, candidate.id) {
             existing.title = candidate.title;
             existing.username = candidate.username;
@@ -342,7 +345,10 @@ impl SourcesStore {
                 .then(a.peer_id.cmp(&b.peer_id))
                 .then(a.group_id.cmp(&b.group_id))
         });
-        SourceOrganization { groups, assignments }
+        SourceOrganization {
+            groups,
+            assignments,
+        }
     }
 
     pub fn save_group(
@@ -418,10 +424,7 @@ impl SourcesStore {
 
 pub fn validate_group_name(name: &str) -> std::result::Result<String, SourceError> {
     let trimmed = name.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > 80
-        || trimmed.chars().any(char::is_control)
-    {
+    if trimmed.is_empty() || trimmed.chars().count() > 80 || trimmed.chars().any(char::is_control) {
         return Err(SourceError::InvalidGroupName);
     }
     Ok(trimmed.to_string())
@@ -860,8 +863,12 @@ impl MediaPageAccumulator {
             batches: 0,
         }
     }
-    pub fn cursor(&self) -> i64 { self.cursor }
-    pub fn items(&self) -> &[SourceMediaItem] { &self.items }
+    pub fn cursor(&self) -> i64 {
+        self.cursor
+    }
+    pub fn items(&self) -> &[SourceMediaItem] {
+        &self.items
+    }
 
     pub fn ingest(&mut self, batch: &[PageBatchEntry], topic_id: i64) {
         self.batches += 1;
@@ -918,9 +925,15 @@ mod tests {
 
     fn candidate(kind: SourcePeerKind, id: i64) -> SourceCandidate {
         SourceCandidate {
-            kind, id, access_hash: 7, title: format!("source {id}"),
-            username: String::new(), forum: false, protected: false,
-            connected: false, generation: None,
+            kind,
+            id,
+            access_hash: 7,
+            title: format!("source {id}"),
+            username: String::new(),
+            forum: false,
+            protected: false,
+            connected: false,
+            generation: None,
         }
     }
 
@@ -952,45 +965,126 @@ mod tests {
     }
 
     fn item(msg_id: i64) -> SourceMediaItem {
-        media_item(SourcePeerKind::Channel, 55, "publicname", false, false, &facts(msg_id)).unwrap()
+        media_item(
+            SourcePeerKind::Channel,
+            55,
+            "publicname",
+            false,
+            false,
+            &facts(msg_id),
+        )
+        .unwrap()
     }
 
     #[test]
     fn public_links_parse_and_reject_invalid_input() {
         assert_eq!(parse_public_channel("@publicname").unwrap(), "publicname");
         assert_eq!(parse_public_channel("publicname").unwrap(), "publicname");
-        assert_eq!(parse_public_channel("t.me/publicname/123").unwrap(), "publicname");
-        assert_eq!(parse_public_channel("https://www.t.me/publicname").unwrap(), "publicname");
-        for bad in ["", "@abc", "t.me/+invitehash", "https://evil.example/publicname", "https://t.me/publicname/0", "public name"] {
-            assert_eq!(parse_public_channel(bad), Err(SourceError::InvalidPublicLink), "{bad}");
+        assert_eq!(
+            parse_public_channel("t.me/publicname/123").unwrap(),
+            "publicname"
+        );
+        assert_eq!(
+            parse_public_channel("https://www.t.me/publicname").unwrap(),
+            "publicname"
+        );
+        for bad in [
+            "",
+            "@abc",
+            "t.me/+invitehash",
+            "https://evil.example/publicname",
+            "https://t.me/publicname/0",
+            "public name",
+        ] {
+            assert_eq!(
+                parse_public_channel(bad),
+                Err(SourceError::InvalidPublicLink),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn candidate_rules_exclude_drives_restricted_and_missing_hashes() {
-        assert!(candidate_is_browsable(SourcePeerKind::Channel, 3, 9, false, false));
-        assert!(!candidate_is_browsable(SourcePeerKind::Channel, 3, 9, false, true));
-        assert!(!candidate_is_browsable(SourcePeerKind::Channel, 3, 0, false, false));
-        assert!(!candidate_is_browsable(SourcePeerKind::User, 3, 9, true, false));
-        assert!(candidate_is_browsable(SourcePeerKind::Group, 3, 0, false, false));
-        assert!(candidate_is_browsable(SourcePeerKind::Saved, 3, 0, false, false));
+        assert!(candidate_is_browsable(
+            SourcePeerKind::Channel,
+            3,
+            9,
+            false,
+            false
+        ));
+        assert!(!candidate_is_browsable(
+            SourcePeerKind::Channel,
+            3,
+            9,
+            false,
+            true
+        ));
+        assert!(!candidate_is_browsable(
+            SourcePeerKind::Channel,
+            3,
+            0,
+            false,
+            false
+        ));
+        assert!(!candidate_is_browsable(
+            SourcePeerKind::User,
+            3,
+            9,
+            true,
+            false
+        ));
+        assert!(candidate_is_browsable(
+            SourcePeerKind::Group,
+            3,
+            0,
+            false,
+            false
+        ));
+        assert!(candidate_is_browsable(
+            SourcePeerKind::Saved,
+            3,
+            0,
+            false,
+            false
+        ));
     }
 
     #[test]
     fn store_connect_disconnect_and_persist_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("tdrive-sources-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("tdrive-sources-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sources.json");
         let mut store = SourcesStore::default();
         let conn = store.connect(candidate(SourcePeerKind::Channel, 10), false);
         assert_eq!(conn.kind, SourcePeerKind::Channel);
-        assert_eq!(store.connect(candidate(SourcePeerKind::Channel, 10), false).generation, conn.generation);
+        assert_eq!(
+            store
+                .connect(candidate(SourcePeerKind::Channel, 10), false)
+                .generation,
+            conn.generation
+        );
         store.save(&path).unwrap();
         let mut loaded = SourcesStore::load(&path);
         assert_eq!(loaded.connections.len(), 1);
-        assert_eq!(loaded.connection(SourcePeerKind::Channel, 10).unwrap().generation, conn.generation);
-        assert!(loaded.disconnect(SourcePeerKind::Channel, 10, "stale").is_err());
-        assert!(loaded.disconnect(SourcePeerKind::Channel, 10, &conn.generation).unwrap());
+        assert_eq!(
+            loaded
+                .connection(SourcePeerKind::Channel, 10)
+                .unwrap()
+                .generation,
+            conn.generation
+        );
+        assert!(
+            loaded
+                .disconnect(SourcePeerKind::Channel, 10, "stale")
+                .is_err()
+        );
+        assert!(
+            loaded
+                .disconnect(SourcePeerKind::Channel, 10, &conn.generation)
+                .unwrap()
+        );
         assert!(loaded.connection(SourcePeerKind::Channel, 10).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1002,14 +1096,27 @@ mod tests {
         let org = store.save_group(None, "  Videos  ").unwrap();
         let group = org.groups[0].clone();
         assert_eq!(group.name, "Videos");
-        assert_eq!(store.save_group(None, "videos"), Err(SourceError::GroupNameInUse));
-        assert_eq!(store.save_group(None, ""), Err(SourceError::InvalidGroupName));
-        let org = store.move_to_group(conn.kind, conn.id, &conn.generation, Some(&group.id)).unwrap();
+        assert_eq!(
+            store.save_group(None, "videos"),
+            Err(SourceError::GroupNameInUse)
+        );
+        assert_eq!(
+            store.save_group(None, ""),
+            Err(SourceError::InvalidGroupName)
+        );
+        let org = store
+            .move_to_group(conn.kind, conn.id, &conn.generation, Some(&group.id))
+            .unwrap();
         assert_eq!(org.assignments.len(), 1);
         assert_eq!(org.assignments[0].generation, conn.generation);
-        let org = store.move_to_group(conn.kind, conn.id, &conn.generation, None).unwrap();
+        let org = store
+            .move_to_group(conn.kind, conn.id, &conn.generation, None)
+            .unwrap();
         assert!(org.assignments.is_empty());
-        assert_eq!(store.delete_group("missing"), Err(SourceError::GroupMissing));
+        assert_eq!(
+            store.delete_group("missing"),
+            Err(SourceError::GroupMissing)
+        );
     }
 
     #[test]
@@ -1044,10 +1151,22 @@ mod tests {
 
     #[test]
     fn media_kind_filter_accepts_plural_ui_names() {
-        assert_eq!(parse_media_kind_filter("images"), Some(MediaKindFilter::Image));
-        assert_eq!(parse_media_kind_filter("videos"), Some(MediaKindFilter::Video));
-        assert_eq!(parse_media_kind_filter("audio"), Some(MediaKindFilter::Audio));
-        assert_eq!(parse_media_kind_filter("documents"), Some(MediaKindFilter::Document));
+        assert_eq!(
+            parse_media_kind_filter("images"),
+            Some(MediaKindFilter::Image)
+        );
+        assert_eq!(
+            parse_media_kind_filter("videos"),
+            Some(MediaKindFilter::Video)
+        );
+        assert_eq!(
+            parse_media_kind_filter("audio"),
+            Some(MediaKindFilter::Audio)
+        );
+        assert_eq!(
+            parse_media_kind_filter("documents"),
+            Some(MediaKindFilter::Document)
+        );
         assert_eq!(parse_media_kind_filter("bad"), None);
         assert!(validate_page_request(0, 50, "", "all").is_ok());
         assert!(validate_page_request(-1, 50, "", "all").is_err());
@@ -1058,10 +1177,22 @@ mod tests {
     fn pagination_skips_non_media_dedups_and_advances() {
         let mut acc = MediaPageAccumulator::new(0, 2, MediaKindFilter::All);
         let batch = vec![
-            PageBatchEntry { msg_id: 30, item: None },
-            PageBatchEntry { msg_id: 29, item: Some(item(29)) },
-            PageBatchEntry { msg_id: 29, item: Some(item(29)) },
-            PageBatchEntry { msg_id: 28, item: Some(item(28)) },
+            PageBatchEntry {
+                msg_id: 30,
+                item: None,
+            },
+            PageBatchEntry {
+                msg_id: 29,
+                item: Some(item(29)),
+            },
+            PageBatchEntry {
+                msg_id: 29,
+                item: Some(item(29)),
+            },
+            PageBatchEntry {
+                msg_id: 28,
+                item: Some(item(28)),
+            },
         ];
         acc.ingest(&batch, 0);
         assert_eq!(acc.items().len(), 2);

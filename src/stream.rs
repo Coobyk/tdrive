@@ -8,6 +8,7 @@
 use crate::http::{self, Range};
 use crate::remote::Remote;
 use anyhow::{Context, Result};
+use grammers_client::session::types::PeerRef;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -20,13 +21,18 @@ struct Server {
 
 /// Everything needed to serve one logical file.
 pub struct Session {
-    /// Body parts in order: (msg_id, stored size).
+    /// Body parts in order: (msg_id, stored size). Empty for a source session.
     pub parts: Vec<(i64, i64)>,
     /// Logical plaintext size (== stored size when unencrypted).
     pub plaintext_size: i64,
     pub name: String,
     /// The stored stream is TDE1 ciphertext.
     pub encrypted: bool,
+    /// Arbitrary source-chat media as (peer, message id). Unlike drive parts,
+    /// this is one self-contained Telegram media object.
+    pub source: Option<(PeerRef, i64)>,
+    /// MIME type supplied by Telegram. Filename inference remains the fallback.
+    pub mime_type: String,
 }
 
 /// Bind the streaming listener once. The shared master-key cell means
@@ -90,9 +96,11 @@ async fn serve_conn(
             s.plaintext_size,
             s.encrypted,
             s.name.clone(),
+            s.source,
+            s.mime_type.clone(),
         )
     });
-    let Some((parts, pt_size, encrypted, name)) = found else {
+    let Some((parts, pt_size, encrypted, name, source, mime_type)) = found else {
         return http::respond(&mut sock, 404, &[], b"gone").await;
     };
     let total = pt_size as u64;
@@ -106,12 +114,21 @@ async fn serve_conn(
     if total == 0 {
         return http::respond(&mut sock, 416, &[], b"range").await;
     }
-    let bytes = match remote.read_range(&parts, start, end_excl, encrypted).await {
+    let bytes = match if let Some((peer, msg_id)) = source {
+        remote.read_media_range(peer, msg_id, start, end_excl).await
+    } else {
+        remote.read_range(&parts, start, end_excl, encrypted).await
+    } {
         Ok(b) => b,
         Err(_) => return http::respond(&mut sock, 500, &[], b"read failed").await,
     };
+    let content_type = if mime_type.is_empty() {
+        mime_for(&name).to_string()
+    } else {
+        mime_type
+    };
     let mut headers = vec![
-        ("Content-Type", mime_for(&name).to_string()),
+        ("Content-Type", content_type),
         ("Accept-Ranges", "bytes".to_string()),
         ("Cache-Control", "no-store".to_string()),
     ];

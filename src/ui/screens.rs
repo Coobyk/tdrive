@@ -188,117 +188,95 @@ impl Root {
                 row.hover(|s| s.bg(theme().panel2)).cursor_pointer()
             };
             list = list.child(
-                row
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if this.active_account.as_deref() != Some(id.as_str()) {
-                                this.status = "switching account…".into();
-                                this.send(Command::SwitchAccount { id: id.clone() });
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(super::controls::icon_sized(
-                                "person",
-                                15.,
-                                theme().accent,
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_color(theme().text)
-                                                    .child(acc.label.clone()),
-                                            )
-                                            .child(if active {
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme().accent)
-                                                    .child("active")
-                                                    .into_any_element()
-                                            } else {
-                                                div().into_any_element()
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme().dim)
-                                            .child(drives),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(if active {
-                                div()
-                                    .id(SharedString::from(format!("acct-out-{}", acc.id)))
-                                    .cursor_pointer()
-                                    .px_1()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(theme().danger.opacity(0.2)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
+                row.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.active_account.as_deref() != Some(id.as_str()) {
+                            this.status = "switching account…".into();
+                            this.send(Command::SwitchAccount { id: id.clone() });
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(super::controls::icon_sized("person", 15., theme().accent))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div().text_color(theme().text).child(acc.label.clone()),
+                                        )
+                                        .child(if active {
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme().accent)
+                                                .child("active")
+                                                .into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        }),
+                                )
+                                .child(div().text_xs().text_color(theme().dim).child(drives)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(if active {
+                            div()
+                                .id(SharedString::from(format!("acct-out-{}", acc.id)))
+                                .cursor_pointer()
+                                .px_1()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .hover(|s| s.bg(theme().danger.opacity(0.2)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.send(Command::SignOut);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(super::controls::icon_sized("log_out", 13., theme().dim))
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("acct-rm-{}", acc.id)))
+                                .cursor_pointer()
+                                .px_1()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .hover(|s| s.bg(theme().danger.opacity(0.2)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener({
+                                        let id = acc.id.clone();
+                                        move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.send(Command::SignOut);
+                                            this.send(Command::RemoveAccount { id: id.clone() });
                                             cx.notify();
-                                        }),
-                                    )
-                                    .child(super::controls::icon_sized(
-                                        "log_out",
-                                        13.,
-                                        theme().dim,
-                                    ))
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("acct-rm-{}", acc.id)))
-                                    .cursor_pointer()
-                                    .px_1()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(theme().danger.opacity(0.2)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener({
-                                            let id = acc.id.clone();
-                                            move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.send(Command::RemoveAccount {
-                                                    id: id.clone(),
-                                                });
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child(super::controls::icon_sized(
-                                        "trash",
-                                        13.,
-                                        theme().danger,
-                                    )),
-                            ),
-                    ),
+                                        }
+                                    }),
+                                )
+                                .child(super::controls::icon_sized("trash", 13., theme().danger)),
+                        ),
+                ),
             );
         }
         if self.accounts.is_empty() {
@@ -398,13 +376,22 @@ impl Root {
                             .items_center()
                             .gap_2()
                             .child(super::controls::icon_sized(
-                                if ch.kind.is_personal() { "hard_drive" } else { "drives" },
+                                if ch.kind.is_personal() {
+                                    "hard_drive"
+                                } else {
+                                    "drives"
+                                },
                                 15.,
                                 theme().accent,
                             ))
                             .child(div().text_color(theme().text).child(ch.title.clone())),
                     )
-                    .child(div().text_sm().text_color(theme().dim).child(ch.kind.as_str())),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme().dim)
+                            .child(ch.kind.as_str()),
+                    ),
             );
         }
         if self.channels.is_empty() {

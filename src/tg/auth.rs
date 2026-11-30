@@ -188,6 +188,8 @@ impl Worker {
         self.actor_id = 0;
         *self.master_key.lock().unwrap() = None;
         self.namespace = Arc::new(Namespace::new());
+        self.sources = crate::sources::SourcesStore::default();
+        self.source_candidates_cache.clear();
     }
 
     /// Swap the journal for the slot the active dir now points at —
@@ -196,6 +198,9 @@ impl Worker {
         if let Ok(p) = config::journal_path() {
             self.journal_path = p;
             self.journal = Journal::load(&self.journal_path);
+        }
+        if let Ok(p) = config::sources_path() {
+            self.sources = crate::sources::SourcesStore::load(&p);
         }
     }
 

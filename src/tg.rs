@@ -10,6 +10,7 @@ use crate::journal::{DownloadJob, Journal, PartReceipt, UploadJob};
 use crate::ops::{self, VfsOp};
 use crate::project::Namespace;
 use crate::remote::Remote;
+use crate::sources as srcs;
 use crate::stream;
 use crate::wire::{self, Op};
 use anyhow::{Context, Result, anyhow};
@@ -33,6 +34,7 @@ mod backup;
 mod download;
 mod drives;
 mod media;
+mod sources;
 mod surfaces;
 mod sync;
 mod upload;
@@ -300,6 +302,70 @@ pub enum Command {
     RemoveAccount {
         id: String,
     },
+    /// Bounded scan of readable Telegram dialogs that can become media sources.
+    SourceCandidates,
+    /// Emit persisted source connections and their local organization.
+    SourcesList,
+    SourceConnect {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        access_hash: i64,
+    },
+    SourceConnectPublic {
+        input: String,
+    },
+    SourceDisconnect {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+    },
+    SourceGroupSave {
+        group_id: Option<String>,
+        name: String,
+    },
+    SourceGroupDelete {
+        group_id: String,
+    },
+    SourceMoveGroup {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        group_id: Option<String>,
+    },
+    SourceBrowse {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        offset_id: i64,
+        limit: usize,
+        media_kind: String,
+        query: String,
+        topic_id: i64,
+    },
+    SourceTopics {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        query: String,
+        offset_date: i64,
+        offset_id: i64,
+        offset_topic: i64,
+        limit: usize,
+    },
+    SourceStream {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+    },
+    SourceSave {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+        parent: String,
+        identity: String,
+    },
     // Internal task→worker messages — spawned transfers report journal
     // and namespace mutations through the loop so state stays owned here.
     /// A locally-emitted op that must be folded into the namespace.
@@ -419,6 +485,28 @@ pub enum Event {
     },
     StreamUrl {
         url: String,
+    },
+    SourceCandidates(Vec<srcs::SourceCandidate>),
+    SourcesList {
+        sources: Vec<srcs::SourceConnection>,
+        organization: srcs::SourceOrganization,
+    },
+    SourceConnected(srcs::SourceConnection),
+    SourceDisconnected {
+        peer_kind: srcs::SourcePeerKind,
+        peer_id: i64,
+        generation: String,
+    },
+    SourceOrganization(srcs::SourceOrganization),
+    SourceMediaPage(srcs::SourceMediaPage),
+    SourceTopicPage(srcs::SourceTopicPage),
+    SourceStreamUrl {
+        url: String,
+        msg_id: i64,
+    },
+    SourceSaveDone {
+        file_id: String,
+        path: String,
     },
     DavUrl {
         url: String,
@@ -570,6 +658,10 @@ pub fn spawn() -> Handle {
                 journal_path: config::journal_path()
                     .unwrap_or_else(|_| std::env::temp_dir().join("tdrive-journal.json")),
                 journal: Journal::default(),
+                sources: config::sources_path()
+                    .map(|p| srcs::SourcesStore::load(&p))
+                    .unwrap_or_default(),
+                source_candidates_cache: HashMap::new(),
                 rx: cmd_rx,
                 tx: ev_tx,
             };
@@ -679,6 +771,10 @@ struct Worker {
     last_live_sync: std::time::Instant,
     journal: Journal,
     journal_path: PathBuf,
+    /// Account-scoped connected media sources and local groups.
+    sources: srcs::SourcesStore,
+    /// Fresh dialog-picker metadata used to validate subsequent connects.
+    source_candidates_cache: HashMap<(srcs::SourcePeerKind, i64), srcs::SourceCandidate>,
     rx: mpsc::UnboundedReceiver<Command>,
     tx: async_channel::Sender<Event>,
     cmd_tx: mpsc::UnboundedSender<Command>,
@@ -878,6 +974,81 @@ impl Worker {
             Command::SwitchAccount { id } => self.switch_account(&id).await,
             Command::AddAccount => self.add_account().await,
             Command::RemoveAccount { id } => self.remove_account(&id).await,
+            Command::SourceCandidates => self.source_candidates().await,
+            Command::SourcesList => self.sources_list(),
+            Command::SourceConnect {
+                kind,
+                id,
+                access_hash,
+            } => self.source_connect(kind, id, access_hash).await,
+            Command::SourceConnectPublic { input } => self.source_connect_public(input).await,
+            Command::SourceDisconnect {
+                kind,
+                id,
+                generation,
+            } => self.source_disconnect(kind, id, generation),
+            Command::SourceGroupSave { group_id, name } => self.source_group_save(group_id, name),
+            Command::SourceGroupDelete { group_id } => self.source_group_delete(group_id),
+            Command::SourceMoveGroup {
+                kind,
+                id,
+                generation,
+                group_id,
+            } => self.source_move_group(kind, id, generation, group_id),
+            Command::SourceBrowse {
+                kind,
+                id,
+                generation,
+                offset_id,
+                limit,
+                media_kind,
+                query,
+                topic_id,
+            } => {
+                self.source_browse(
+                    kind, id, generation, offset_id, limit, media_kind, query, topic_id,
+                )
+                .await
+            }
+            Command::SourceTopics {
+                kind,
+                id,
+                generation,
+                query,
+                offset_date,
+                offset_id,
+                offset_topic,
+                limit,
+            } => {
+                self.source_topics(
+                    kind,
+                    id,
+                    generation,
+                    query,
+                    offset_date,
+                    offset_id,
+                    offset_topic,
+                    limit,
+                )
+                .await
+            }
+            Command::SourceStream {
+                kind,
+                id,
+                generation,
+                msg_id,
+            } => self.source_stream(kind, id, generation, msg_id).await,
+            Command::SourceSave {
+                kind,
+                id,
+                generation,
+                msg_id,
+                parent,
+                identity,
+            } => {
+                self.source_save(kind, id, generation, msg_id, parent, identity)
+                    .await
+            }
             Command::OpApplied { header, msg_id } => {
                 let mut ns = (*self.namespace).clone();
                 if !ns.apply_message(msg_id, &header) {

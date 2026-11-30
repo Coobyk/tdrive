@@ -115,7 +115,7 @@ impl Worker {
     /// proof the channel was used as a drive, no fetch needed. Bare
     /// snapshot *existence* doesn't count: the old picker let any
     /// channel be opened, leaving empty snapshots behind.
-    fn is_known_drive(&self, channel_id: i64) -> bool {
+    pub(super) fn is_known_drive(&self, channel_id: i64) -> bool {
         if config::known_drives().contains_key(&channel_id)
             || config::snapshot_has_entries(channel_id)
         {

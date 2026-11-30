@@ -39,13 +39,7 @@ impl Root {
                     .h(px(4.))
                     .rounded_full()
                     .bg(theme().panel2)
-                    .child(
-                        div()
-                            .h(px(4.))
-                            .w(relative(frac))
-                            .rounded_full()
-                            .bg(color),
-                    ),
+                    .child(div().h(px(4.)).w(relative(frac)).rounded_full().bg(color)),
             )
             .child(
                 div()

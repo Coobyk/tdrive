@@ -1432,7 +1432,10 @@ mod tests {
         let mut ns = Namespace::new();
         ns.apply(10, &op("TDX1|t=f|p=|n=a.txt|sz=5"));
         // A copy = a fresh fcommit binding the original body message.
-        ns.apply(11, &op("TDX1|t=fcommit|v=1|oid=c1|p=|n=a2.txt|sz=5|cmid=10"));
+        ns.apply(
+            11,
+            &op("TDX1|t=fcommit|v=1|oid=c1|p=|n=a2.txt|sz=5|cmid=10"),
+        );
         let items = ns.list("");
         assert_eq!(items.len(), 2);
         let copy = ns.files.get("f:11").unwrap();
@@ -1454,13 +1457,22 @@ mod tests {
     fn shared_body_survives_partial_purge() {
         let mut ns = Namespace::new();
         ns.apply(10, &op("TDX1|t=f|p=|n=a.txt|sz=5"));
-        ns.apply(11, &op("TDX1|t=fcommit|v=1|oid=c1|p=|n=a2.txt|sz=5|cmid=10"));
-        ns.apply(12, &op("TDX1|t=trash|v=1|oid=t|obj=f:10|rev=1|del=10|purge=40"));
+        ns.apply(
+            11,
+            &op("TDX1|t=fcommit|v=1|oid=c1|p=|n=a2.txt|sz=5|cmid=10"),
+        );
+        ns.apply(
+            12,
+            &op("TDX1|t=trash|v=1|oid=t|obj=f:10|rev=1|del=10|purge=40"),
+        );
         // Purging the original must not list the shared body — the
         // (still-live, or merely trashed-but-restorable) copy needs it.
         assert!(ns.delete_body_msg_ids("f:10").is_empty());
         // Once the copy is gone too, the body becomes collectable.
-        ns.apply(13, &op("TDX1|t=trash|v=1|oid=t2|obj=f:11|rev=1|del=10|purge=40"));
+        ns.apply(
+            13,
+            &op("TDX1|t=trash|v=1|oid=t2|obj=f:11|rev=1|del=10|purge=40"),
+        );
         ns.apply(14, &op("TDX1|t=harddel|v=1|oid=p|obj=f:11|rev=2"));
         assert_eq!(ns.delete_body_msg_ids("f:10"), vec![10]);
     }

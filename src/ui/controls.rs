@@ -163,11 +163,11 @@ pub(super) fn folder_color(idx: u8) -> Hsla {
 /// background so it reads on any color.
 pub(super) fn folder_icon(style: Option<FolderStyle>, size: f32) -> impl IntoElement {
     let st = style.unwrap_or_default();
-    let mut el = div()
-        .relative()
-        .w(px(size))
-        .h(px(size))
-        .child(icon_sized("folder_fill", size, folder_color(st.color)));
+    let mut el = div().relative().w(px(size)).h(px(size)).child(icon_sized(
+        "folder_fill",
+        size,
+        folder_color(st.color),
+    ));
     if st.badge > 0 {
         if let Some(&badge) = FOLDER_BADGES.get(st.badge as usize - 1) {
             el = el.child(
@@ -223,7 +223,11 @@ pub fn fmt_ts(t: i64) -> String {
     if m <= 2 {
         y += 1;
     }
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600, secs % 3600 / 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        secs / 3600,
+        secs % 3600 / 60
+    )
 }
 
 pub fn human_size(n: i64) -> String {

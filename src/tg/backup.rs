@@ -79,11 +79,7 @@ impl Worker {
 
     /// Register a local↔remote sync pair and upload whatever's new
     /// right away — dedupes on the local path.
-    pub(super) async fn add_sync_pair(
-        &mut self,
-        local: PathBuf,
-        remote: String,
-    ) -> Result<()> {
+    pub(super) async fn add_sync_pair(&mut self, local: PathBuf, remote: String) -> Result<()> {
         if !self
             .journal
             .sync_pairs
