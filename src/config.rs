@@ -36,6 +36,10 @@ pub fn default_upload_limit() -> usize {
 
 pub const MAX_UPLOAD_LIMIT: usize = 16;
 
+pub fn app_data_dir() -> Result<PathBuf> {
+    data_dir()
+}
+
 fn data_dir() -> Result<PathBuf> {
     let dir = dirs::data_dir()
         .or_else(dirs::config_dir)

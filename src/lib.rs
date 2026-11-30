@@ -18,6 +18,8 @@ mod remote;
 pub mod sources;
 mod stream;
 pub mod tg;
+pub mod update_manifest;
+pub mod update_rollback;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(feature = "gui")]
