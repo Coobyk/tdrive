@@ -123,6 +123,8 @@ public sealed partial class MainWindow
     private ImportPlanDialogState? _activeImportPlanState;
     private readonly Dictionary<string, ImportExecutionContext> _importExecutionsById = [];
     private readonly List<ImportExecutionContext> _unmatchedImportExecutions = [];
+    private readonly Dictionary<string, ImportExecutionContext> _asIsImportByTransferId = [];
+    private readonly List<ImportExecutionContext> _unmatchedAsIsImports = [];
 
     private async void ImportArchive_Click(object sender, RoutedEventArgs e) => await PickArchiveForImportAsync();
 
@@ -265,6 +267,10 @@ public sealed partial class MainWindow
         {
             _unmatchedImportExecutions.Add(context);
         }
+        else
+        {
+            _unmatchedAsIsImports.Add(context);
+        }
         _core.ImportArchive(context.Path, context.Parent, context.Mode, context.FolderPolicy, context.FilePolicy);
         ShowInfo("Import started", $"{Path.GetFileName(context.Path)} is being imported. Progress appears in the transfers panel.", InfoBarSeverity.Informational);
     }
@@ -328,18 +334,92 @@ public sealed partial class MainWindow
         state.Dialog.IsPrimaryButtonEnabled = true;
     }
 
-    private void TrackImportTransfer(string transferId, string label)
+    // The backend renames colliding uploads to "stem (N).ext", so an as-is
+    // import transfer may surface under the numbered variant of the archive
+    // file name rather than the exact name.
+    private static bool MatchesAsIsImportLabel(string fileName, string label)
     {
-        if (!transferId.StartsWith("imp:", StringComparison.Ordinal)) return;
-        var importId = transferId[4..];
-        if (_importExecutionsById.ContainsKey(importId)) return;
-        var index = _unmatchedImportExecutions.FindIndex(c =>
-            string.Equals(Path.GetFileName(c.Path), label, StringComparison.OrdinalIgnoreCase));
-        if (index < 0 && _unmatchedImportExecutions.Count == 1) index = 0;
-        if (index < 0) return;
-        var context = _unmatchedImportExecutions[index];
-        _unmatchedImportExecutions.RemoveAt(index);
-        _importExecutionsById[importId] = context;
+        if (string.Equals(fileName, label, StringComparison.OrdinalIgnoreCase)) return true;
+        var dot = fileName.LastIndexOf('.');
+        var stem = dot > 0 ? fileName[..dot] : fileName;
+        var ext = dot > 0 ? fileName[dot..] : string.Empty;
+        if (!label.StartsWith(stem + " (", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!label.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return false;
+        var middleLength = label.Length - stem.Length - 2 - ext.Length;
+        if (middleLength < 2) return false;
+        var middle = label.Substring(stem.Length + 2, middleLength);
+        return middle.EndsWith(')') && int.TryParse(middle.AsSpan(0, middle.Length - 1), out _);
+    }
+
+    private void NotifyImportPlanError(string message)
+    {
+        var state = _activeImportPlanState;
+        if (state is null) return;
+        state.LoadingRing.IsActive = false;
+        state.LoadingRing.Visibility = Visibility.Collapsed;
+        state.StatusText.Text = "Could not scan this archive.";
+        state.ErrorText.Text = message;
+        state.Dialog.IsPrimaryButtonEnabled = false;
+    }
+
+    private void TrackImportTransfer(string transferId, string label, string state, long totalBytes)
+    {
+        if (transferId.StartsWith("imp:", StringComparison.Ordinal))
+        {
+            var importId = transferId[4..];
+            if (_importExecutionsById.ContainsKey(importId)) return;
+            var index = _unmatchedImportExecutions.FindIndex(c =>
+                string.Equals(Path.GetFileName(c.Path), label, StringComparison.OrdinalIgnoreCase));
+            if (index < 0 && _unmatchedImportExecutions.Count == 1) index = 0;
+            if (index < 0) return;
+            var context = _unmatchedImportExecutions[index];
+            _unmatchedImportExecutions.RemoveAt(index);
+            _importExecutionsById[importId] = context;
+            return;
+        }
+
+        if (!transferId.StartsWith("up:", StringComparison.Ordinal)) return;
+        if (!_asIsImportByTransferId.TryGetValue(transferId, out var asIsContext))
+        {
+            var index = _unmatchedAsIsImports.FindIndex(c =>
+                MatchesAsIsImportLabel(Path.GetFileName(c.Path), label));
+            if (index < 0) return;
+            asIsContext = _unmatchedAsIsImports[index];
+            _unmatchedAsIsImports.RemoveAt(index);
+            _asIsImportByTransferId[transferId] = asIsContext;
+            if (_transfersById.TryGetValue(transferId, out var vm))
+            {
+                vm.DetailText = "Archive import · uploading as one file";
+            }
+        }
+
+        if (state is not ("done" or "failed")) return;
+        _asIsImportByTransferId.Remove(transferId);
+        CompleteAsIsImport(asIsContext, state, totalBytes);
+    }
+
+    private void CompleteAsIsImport(ImportExecutionContext context, string state, long totalBytes)
+    {
+        var fileName = Path.GetFileName(context.Path);
+        if (state == "done")
+        {
+            ShowInfo(
+                $"Import complete: {fileName}",
+                $"Archive uploaded as one file ({UnadoptedDto.FormatBytes(totalBytes)}).",
+                InfoBarSeverity.Success);
+            return;
+        }
+
+        if (state == "failed")
+        {
+            Action retry = () => StartArchiveImport(context);
+            ShowInfo(
+                $"Import failed: {fileName}",
+                "The archive upload did not complete. Retry starts the same archive import again.",
+                InfoBarSeverity.Error,
+                actionLabel: "Retry import",
+                action: retry);
+        }
     }
 
     private ImportExecutionContext? MatchImportExecution(string importId)

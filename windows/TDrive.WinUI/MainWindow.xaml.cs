@@ -343,6 +343,7 @@ public sealed partial class MainWindow : Window
             case "Error":
                 var ctx = root.TryGetProperty("context", out var c) ? c.GetString() : "Error";
                 var errMsg = root.TryGetProperty("message", out var m) ? m.GetString() : "Unknown error";
+                if (ctx == "import") NotifyImportPlanError(errMsg ?? "Unknown import error");
                 ShowInfo($"Error ({ctx})", errMsg ?? "", InfoBarSeverity.Error);
                 break;
 
@@ -524,7 +525,7 @@ public sealed partial class MainWindow : Window
         {
             _ = FadeCompletedTransferAsync(id);
         }
-        TrackImportTransfer(id, label);
+        TrackImportTransfer(id, label, state, total);
         UpdateTransfersHeader();
     }
 
