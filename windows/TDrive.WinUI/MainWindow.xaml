@@ -727,31 +727,82 @@
                             <Button Grid.Column="3" Content="Clear finished" Margin="4,0" Click="ClearFinishedTransfers_Click" />
                         </Grid>
                     </Expander.Header>
-                    <ListView x:Name="TransfersListView" MaxHeight="180" SelectionMode="None">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:TransferViewModel">
-                                <Grid Padding="4,6" ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Spacing="4">
-                                        <Grid>
-                                            <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
-                                        </Grid>
-                                        <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
-                                        <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" Visibility="{x:Bind DetailVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                    <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseTransfer_Click" />
-                                    <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeTransfer_Click" />
-                                    <Button Grid.Column="3" Content="Cancel" Tag="{x:Bind Id}" Visibility="{x:Bind CanCancel, Mode=OneWay}" Click="CancelTransfer_Click" />
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="UploadBatchesHeader" Text="Upload batches" Visibility="Collapsed" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <ListView x:Name="UploadBatchesListView" MaxHeight="230" SelectionMode="None" Visibility="Collapsed">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:UploadBatchViewModel">
+                                    <Border Padding="8" Margin="0,2" CornerRadius="7" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                        <StackPanel Spacing="6">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                                                    <Grid>
+                                                        <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontSize="12" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                                    </Grid>
+                                                    <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
+                                                    <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" Visibility="{x:Bind DetailVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseUploadBatch_Click" />
+                                                <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeUploadBatch_Click" />
+                                                <Button Grid.Column="3" Content="Cancel" Tag="{x:Bind Id}" Visibility="{x:Bind CanCancel, Mode=OneWay}" Click="CancelUploadBatch_Click" />
+                                                <Button Grid.Column="4" Content="Retry" Tag="{x:Bind Id}" Visibility="{x:Bind CanRetry, Mode=OneWay}" Click="RetryUploadBatch_Click" />
+                                            </Grid>
+                                            <ItemsControl ItemsSource="{x:Bind Files, Mode=OneWay}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="local:UploadBatchFileViewModel">
+                                                        <Border Margin="14,2,0,2" Padding="7,4" CornerRadius="5" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                                            <StackPanel Spacing="2">
+                                                                <Grid>
+                                                                    <TextBlock Text="{x:Bind Name}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                                                    <TextBlock Text="{x:Bind StatusText}" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                                                </Grid>
+                                                                <ProgressBar Value="{x:Bind ProgressPercent}" Maximum="100" Height="3" />
+                                                                <TextBlock Text="{x:Bind DetailText}" FontSize="10" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock x:Name="IndividualTransfersHeader" Text="Individual transfers" Visibility="Collapsed" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <ListView x:Name="TransfersListView" MaxHeight="180" SelectionMode="None">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:TransferViewModel">
+                                    <Grid Padding="4,6" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="4">
+                                            <Grid>
+                                                <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
+                                            <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" Visibility="{x:Bind DetailVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseTransfer_Click" />
+                                        <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeTransfer_Click" />
+                                        <Button Grid.Column="3" Content="Cancel" Tag="{x:Bind Id}" Visibility="{x:Bind CanCancel, Mode=OneWay}" Click="CancelTransfer_Click" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </StackPanel>
                 </Expander>
             </Grid>
         </NavigationView>

@@ -246,6 +246,11 @@ public sealed class NativeCore : IDisposable
         Dispatch(new { cmd = "PlanImport", id, paths = paths.ToArray(), parent, extract_archives = extractArchives });
     public void ImportArchive(string path, string parent, string mode, string folderPolicy, string filePolicy) =>
         Dispatch(new { cmd = "ImportArchive", path, parent, mode, folder_policy = folderPolicy, file_policy = filePolicy });
+    public void PauseUploadBatch(string id) => Dispatch(new { cmd = "PauseUploadBatch", id });
+    public void ResumeUploadBatch(string id) => Dispatch(new { cmd = "ResumeUploadBatch", id });
+    public void CancelUploadBatch(string id) => Dispatch(new { cmd = "CancelUploadBatch", id });
+    public void RemoveUploadBatch(string id) => Dispatch(new { cmd = "RemoveUploadBatch", id });
+    public void RetryUploadBatch(string id) => Dispatch(new { cmd = "RetryUploadBatch", id });
     public void Download(string fileId, string dest) =>
         Dispatch(new { cmd = "Download", file_id = fileId, dest });
     public void Mkdir(string parent, string name) => Dispatch(new { cmd = "Mkdir", parent, name });

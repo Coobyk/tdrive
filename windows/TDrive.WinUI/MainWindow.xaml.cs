@@ -311,6 +311,10 @@ public sealed partial class MainWindow : Window
                 ApplyImportFinished(root);
                 break;
 
+            case "UploadBatch":
+                ApplyUploadBatch(root);
+                break;
+
             case "VaultState":
                 _vaultConfigured = root.GetProperty("configured").GetBoolean();
                 _vaultUnlocked = root.GetProperty("unlocked").GetBoolean();
@@ -490,23 +494,33 @@ public sealed partial class MainWindow : Window
         var total = root.GetProperty("total").GetInt64();
         var state = root.GetProperty("state").GetString() ?? "active";
 
-        if (!_transfersById.TryGetValue(id, out var vm))
+        var suppressBatchRow = IsKnownBatchUploadTransfer(id);
+        TransferViewModel? vm = null;
+        var wasDone = false;
+        if (suppressBatchRow)
         {
-            vm = new TransferViewModel { Id = id };
-            _transfersById[id] = vm;
-            _transfers.Insert(0, vm);
+            if (_transfersById.Remove(id, out var batchRow)) _transfers.Remove(batchRow);
         }
-        var wasDone = vm.State is "done" or "failed";
-        vm.Label = label;
-        vm.Sent = sent;
-        vm.Total = total;
-        vm.State = state;
+        else
+        {
+            if (!_transfersById.TryGetValue(id, out vm))
+            {
+                vm = new TransferViewModel { Id = id };
+                _transfersById[id] = vm;
+                _transfers.Insert(0, vm);
+            }
+            wasDone = vm.State is "done" or "failed";
+            vm.Label = label;
+            vm.Sent = sent;
+            vm.Total = total;
+            vm.State = state;
+        }
 
         if (state == "done" && id.StartsWith("up:", StringComparison.Ordinal) && _countedDoneUploads.Add(id))
         {
             _uploadsDone++;
         }
-        if (!wasDone && state is "done" or "failed")
+        if (!suppressBatchRow && !wasDone && (state is "done" or "failed"))
         {
             _ = FadeCompletedTransferAsync(id);
         }
@@ -1478,6 +1492,12 @@ public sealed partial class MainWindow : Window
         {
             _transfers.Remove(item);
             _transfersById.Remove(item.Id);
+        }
+        var finishedBatches = _uploadBatches.Where(b => b.IsTerminal).ToList();
+        foreach (var batch in finishedBatches)
+        {
+            _uploadBatches.Remove(batch);
+            _uploadBatchesById.Remove(batch.Id);
         }
         UpdateTransfersHeader();
     }
