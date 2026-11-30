@@ -3,7 +3,7 @@
 
 use crate::archive::{
     ArchiveImportMode, FileCollisionPolicy, FolderCollisionPolicy, ImportExecutionSummary,
-    ImportProgressUpdate,
+    ImportPlan, ImportProgressUpdate,
 };
 use crate::config;
 use crate::crypto::{self, VaultConfig};
@@ -176,6 +176,14 @@ pub enum Command {
         mode: ArchiveImportMode,
         folder_policy: FolderCollisionPolicy,
         file_policy: FileCollisionPolicy,
+    },
+    /// Collision-aware dry-run preview for archive/folder imports. `id` is
+    /// caller-minted so clients can correlate the asynchronous ImportPlan.
+    PlanImport {
+        id: String,
+        paths: Vec<PathBuf>,
+        parent: String,
+        extract_archives: bool,
     },
     SetUploadLimit {
         n: usize,
@@ -399,6 +407,10 @@ pub enum Event {
     ImportProgress(ImportProgressUpdate),
     /// Final import accounting, including bounded per-file failure samples.
     ImportFinished(ImportExecutionSummary),
+    ImportPlan {
+        id: String,
+        plan: ImportPlan,
+    },
     Error {
         context: &'static str,
         message: String,
@@ -795,6 +807,12 @@ impl Worker {
                 self.import_archive(path, parent, mode, folder_policy, file_policy)
                     .await
             }
+            Command::PlanImport {
+                id,
+                paths,
+                parent,
+                extract_archives,
+            } => self.plan_import(id, paths, parent, extract_archives),
             Command::SetUploadLimit { n } => {
                 let n = n.clamp(1, crate::config::MAX_UPLOAD_LIMIT);
                 self.upload_sem = Arc::new(tokio::sync::Semaphore::new(n));

@@ -688,6 +688,14 @@ impl Root {
                     )
                 };
             }
+            Event::ImportPlan { plan, .. } => {
+                self.status = format!(
+                    "import plan — {} files, {} folders, {} collisions",
+                    plan.files,
+                    plan.folders,
+                    plan.collisions.folder_collisions + plan.collisions.file_collisions
+                );
+            }
             Event::VaultState {
                 configured,
                 unlocked,

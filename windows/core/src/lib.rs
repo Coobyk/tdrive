@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tdrive::archive::{
     ArchiveImportMode, FileCollisionPolicy, FolderCollisionPolicy, ImportCompletionStatus,
-    ImportFailure, ImportPhase,
+    ImportFailure, ImportPhase, ImportPlan,
 };
 use tdrive::config::{self, AppConfig, InstanceLock};
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
@@ -352,6 +352,12 @@ pub enum CommandDto {
         #[serde(default)]
         file_policy: FileCollisionPolicyDto,
     },
+    PlanImport {
+        id: String,
+        paths: Vec<String>,
+        parent: String,
+        extract_archives: bool,
+    },
     SetUploadLimit {
         n: usize,
     },
@@ -514,6 +520,17 @@ impl From<CommandDto> for Command {
                 folder_policy: folder_policy.into(),
                 file_policy: file_policy.into(),
             },
+            CommandDto::PlanImport {
+                id,
+                paths,
+                parent,
+                extract_archives,
+            } => Command::PlanImport {
+                id,
+                paths: paths.into_iter().map(PathBuf::from).collect(),
+                parent,
+                extract_archives,
+            },
             CommandDto::SetUploadLimit { n } => Command::SetUploadLimit { n },
             CommandDto::ResumeUploads => Command::ResumeUploads,
             CommandDto::Download { file_id, dest } => Command::Download {
@@ -662,6 +679,10 @@ pub enum EventDto {
         errors: Vec<String>,
         failures: Vec<ImportFailureDto>,
     },
+    ImportPlan {
+        id: String,
+        plan: ImportPlan,
+    },
     Error {
         context: &'static str,
         message: String,
@@ -798,6 +819,7 @@ impl From<Event> for EventDto {
                 errors: s.errors,
                 failures: s.failures.into_iter().map(ImportFailureDto::from).collect(),
             },
+            Event::ImportPlan { id, plan } => Self::ImportPlan { id, plan },
             Event::Error { context, message } => Self::Error { context, message },
             Event::VaultState {
                 configured,
@@ -1005,6 +1027,8 @@ mod tests {
             r#"{"cmd":"OpenChannel","id":42,"access_hash":99,"title":"Drive","kind":"broadcast"}"#,
             r#"{"cmd":"Mkdir","parent":"","name":"Docs"}"#,
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
+            r#"{"cmd":"ImportArchive","path":"C:\\photos.zip","parent":"","mode":"extract","folder_policy":"merge","file_policy":"skip"}"#,
+            r#"{"cmd":"PlanImport","id":"plan-1","paths":["C:\\photos.zip"],"parent":"","extract_archives":true}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"ListAccounts"}"#,
         ];
@@ -1030,6 +1054,29 @@ mod tests {
         assert_eq!(v["info"]["kind"], "broadcast");
         assert_eq!(v["info"]["is_personal"], true);
         assert_eq!(v["pending_uploads"], 2);
+    }
+
+    #[test]
+    fn import_event_dto_serializes_aggregate_progress() {
+        let ev = EventDto::from(Event::ImportProgress(
+            tdrive::archive::ImportProgressUpdate {
+                id: "import-1".into(),
+                phase: ImportPhase::Uploading,
+                total_files: 4,
+                completed_files: 2,
+                failed_files: 1,
+                skipped_files: 0,
+                total_bytes: 100,
+                completed_bytes: 40,
+                active_file: Some("Photos/a.jpg".into()),
+            },
+        ));
+        let v: serde_json::Value = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["event"], "ImportProgress");
+        assert_eq!(v["phase"], "uploading");
+        assert_eq!(v["total_files"], 4);
+        assert_eq!(v["completed_bytes"], 40);
+        assert_eq!(v["active_file"], "Photos/a.jpg");
     }
 
     #[test]

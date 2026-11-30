@@ -146,6 +146,36 @@ impl ImportSink for TelegramImportSink {
 }
 
 impl Worker {
+    pub(super) fn plan_import(
+        &self,
+        id: String,
+        paths: Vec<PathBuf>,
+        parent: String,
+        extract_archives: bool,
+    ) -> Result<()> {
+        let encrypted = self.master_key.lock().unwrap().is_some();
+        let namespace = (*self.namespace).clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                archive::plan_import(&paths, extract_archives, encrypted, &namespace, &parent)
+            })
+            .await;
+            match result {
+                Ok(plan) => {
+                    let _ = tx.try_send(Event::ImportPlan { id, plan });
+                }
+                Err(e) => {
+                    let _ = tx.try_send(Event::Error {
+                        context: "import",
+                        message: format!("planning task failed: {e}"),
+                    });
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Import an archive either as one opaque file or by extracting it into
     /// bounded staging and recreating its tree as real TDrive folders/files.
     pub(super) async fn import_archive(
