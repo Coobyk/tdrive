@@ -3,7 +3,8 @@
 
 use crate::archive::{
     self, ArchiveImportMode, FileCollisionPolicy, FolderCollisionPolicy, ImportCompletionStatus,
-    ImportExecutionSummary, ImportPhase, ImportProgressUpdate, ImportSink, ImportSinkError,
+    ImportExecutionSummary, ImportFailure, ImportPhase, ImportProgressUpdate, ImportSink,
+    ImportSinkError,
 };
 use crate::journal::{PartReceipt, UploadJob};
 use crate::ops;
@@ -223,7 +224,23 @@ impl Worker {
                 move || token.is_cancelled(),
             )
         })
-        .await??;
+        .await?;
+        let extraction = match extraction {
+            Ok(extraction) => extraction,
+            Err(e) => {
+                return Self::import_archive_file_fallback(
+                    ctx,
+                    path,
+                    parent,
+                    encrypted,
+                    import_id,
+                    transfer_id,
+                    label,
+                    e,
+                )
+                .await;
+            }
+        };
         if ctx.token.is_cancelled() {
             let _ = std::fs::remove_dir_all(&extraction.dir);
             return Err(anyhow!("import cancelled"));
@@ -300,5 +317,115 @@ impl Worker {
                 Err(e)
             }
         }
+    }
+
+    async fn import_archive_file_fallback(
+        ctx: &TransferCtx,
+        path: PathBuf,
+        parent: String,
+        encrypted: bool,
+        import_id: String,
+        transfer_id: String,
+        label: String,
+        extract_error: anyhow::Error,
+    ) -> Result<()> {
+        if ctx.token.is_cancelled() {
+            return Err(anyhow!("import cancelled"));
+        }
+        let mut summary = ImportExecutionSummary::new(import_id.clone());
+        summary.error_count = 1;
+        summary.errors.push(format!(
+            "extract failed, uploading as a file: {extract_error:#}"
+        ));
+        let size = std::fs::metadata(&path)
+            .with_context(|| format!("stat {}", path.display()))?
+            .len() as i64;
+        summary.total_bytes = size;
+        if size == 0 && !encrypted {
+            summary.empty = 1;
+            summary.files_skipped = 1;
+        } else if size > LARGE_FILE_MAX_BYTES {
+            summary.oversize = 1;
+            summary.files_skipped = 1;
+        } else {
+            ctx.emit(Event::ImportProgress(ImportProgressUpdate {
+                id: import_id.clone(),
+                phase: ImportPhase::Uploading,
+                total_files: 1,
+                completed_files: 0,
+                failed_files: 0,
+                skipped_files: 0,
+                total_bytes: size,
+                completed_bytes: 0,
+                active_file: Some(label.clone()),
+            }));
+            let mut sink = TelegramImportSink {
+                ctx: ctx.clone(),
+                encrypted,
+            };
+            match sink.upload_file(&path, &parent, &label, &label).await {
+                Ok(()) => {
+                    summary.files_uploaded = 1;
+                    summary.bytes_uploaded = size;
+                }
+                Err(e) => {
+                    let canceled = e.code == "canceled";
+                    summary.status = if canceled {
+                        ImportCompletionStatus::Canceled
+                    } else {
+                        ImportCompletionStatus::Failed
+                    };
+                    summary.files_failed = 1;
+                    summary.error_count += 1;
+                    if summary.errors.len() < archive::MAX_IMPORT_ERROR_DETAILS {
+                        summary.errors.push(format!("{label}: {}", e.message));
+                    }
+                    if summary.failures.len() < archive::MAX_IMPORT_ERROR_DETAILS {
+                        summary.failures.push(ImportFailure {
+                            path: label.clone(),
+                            message: e.message,
+                            code: e.code,
+                            retryable: e.retryable,
+                        });
+                    }
+                }
+            }
+        }
+        let state = if summary.status == ImportCompletionStatus::Done {
+            TransferState::Done
+        } else {
+            TransferState::Failed
+        };
+        ctx.update(
+            &transfer_id,
+            &label,
+            summary.bytes_uploaded,
+            summary.total_bytes,
+            state,
+        );
+        ctx.emit(Event::ImportProgress(ImportProgressUpdate {
+            id: import_id,
+            phase: if summary.status == ImportCompletionStatus::Done {
+                ImportPhase::Completed
+            } else {
+                ImportPhase::Failed
+            },
+            total_files: 1,
+            completed_files: summary.files_uploaded,
+            failed_files: summary.files_failed,
+            skipped_files: summary.files_skipped,
+            total_bytes: summary.total_bytes,
+            completed_bytes: summary.bytes_uploaded,
+            active_file: None,
+        }));
+        let canceled = summary.status == ImportCompletionStatus::Canceled;
+        ctx.emit(Event::ImportFinished(summary));
+        ctx.journal(Command::TransferDone {
+            id: transfer_id.clone(),
+        });
+        if canceled {
+            return Err(anyhow!("import cancelled"));
+        }
+        Ok(())
     }
 }
