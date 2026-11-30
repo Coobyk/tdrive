@@ -14,12 +14,68 @@
 
         <!-- Custom Fluent Title Bar -->
         <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="14,0,140,0" Background="Transparent">
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <Image x:Name="TitleBarIcon" Width="18" Height="18" VerticalAlignment="Center" />
                 <TextBlock Text="TDrive" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                 <TextBlock x:Name="TitleSubtitle" Text="" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" VerticalAlignment="Center" />
                 <ProgressRing x:Name="SyncRing" Width="14" Height="14" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
             </StackPanel>
+            <Button x:Name="ActivityBellButton" Grid.Column="1" Width="34" Height="30" Padding="0" VerticalAlignment="Center"
+                    Background="Transparent" BorderThickness="0" Click="ActivityBell_Click" ToolTipService.ToolTip="Activity">
+                <Grid Width="22" Height="22">
+                    <FontIcon Glyph="&#xE7ED;" FontSize="15" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    <Border x:Name="ActivityUnreadBadge" Width="16" Height="16" CornerRadius="8"
+                            Background="#D93F3F" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-5,-6,0"
+                            Visibility="Collapsed">
+                        <TextBlock x:Name="ActivityUnreadCount" Text="0" FontSize="9" Foreground="White"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+                <Button.Flyout>
+                    <Flyout Opened="ActivityFlyout_Opened" Closed="ActivityFlyout_Closed">
+                        <Grid Width="410" MaxHeight="530">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Activity" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Content="Clear all" Click="ClearActivity_Click" />
+                            </Grid>
+                            <ListView x:Name="ActivityListView" Grid.Row="1" MaxHeight="420" SelectionMode="None">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:ActivityEntry">
+                                        <Grid Padding="4,7" ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="28" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <FontIcon Grid.Column="0" Glyph="{x:Bind IconGlyph}" FontSize="17" Foreground="{x:Bind IconForeground}" VerticalAlignment="Top" Margin="0,1,0,0" />
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                <TextBlock Text="{x:Bind Detail}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" Text="{x:Bind TimeText}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Top" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock Grid.Row="2" Text="Newest activity first · stored locally per account (500 entries max)"
+                                       FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Margin="0,8,0,0" />
+                        </Grid>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
         </Grid>
 
         <!-- Global Status / Error / Invite InfoBar + Update Banner -->
@@ -224,7 +280,13 @@
                             <Button x:Name="UpFolderBtn" Grid.Column="0" Margin="0,0,8,0" ToolTipService.ToolTip="Up one folder" Click="UpFolder_Click" IsEnabled="False">
                                 <FontIcon Glyph="&#xE74A;" FontSize="13" />
                             </Button>
-                            <BreadcrumbBar x:Name="PathBreadcrumbs" Grid.Column="1" VerticalAlignment="Center" ItemClicked="PathBreadcrumbs_ItemClicked" />
+                            <BreadcrumbBar x:Name="PathBreadcrumbs" Grid.Column="1" VerticalAlignment="Center" ItemClicked="PathBreadcrumbs_ItemClicked" ToolTipService.ToolTip="Ctrl+L — edit path" />
+                            <AutoSuggestBox x:Name="PathEditBox" Grid.Column="1" Visibility="Collapsed"
+                                            PlaceholderText="Type a drive path, e.g. /Documents"
+                                            QueryIcon="Accept" UpdateTextOnSelect="True"
+                                            TextChanged="PathEditBox_TextChanged"
+                                            QuerySubmitted="PathEditBox_QuerySubmitted"
+                                            KeyDown="PathEditBox_KeyDown" />
                             <TextBlock x:Name="FolderStatsLabel" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
                         </Grid>
                         <ItemsControl x:Name="FavoriteChips" Visibility="Collapsed">
@@ -399,13 +461,15 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <FontIcon Grid.Column="0" Glyph="{x:Bind IconGlyph}" FontSize="20" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="1" Spacing="2">
                                             <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                             <TextBlock Text="{x:Bind KindLabel}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="2" Content="Sharing" Visibility="{x:Bind ShareManageVisibility}" Click="ManageSharing_Click" VerticalAlignment="Center" />
+                                        <FontIcon Grid.Column="3" Glyph="&#xE76C;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                     </Grid>
                                 </Border>
                             </DataTemplate>

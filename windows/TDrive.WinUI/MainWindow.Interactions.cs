@@ -128,6 +128,9 @@ public sealed partial class MainWindow
                     SearchBox.Focus(FocusState.Programmatic);
                     SearchBox.Text = SearchBox.Text;
                     break;
+                case VirtualKey.L:
+                    EnterPathEditMode();
+                    break;
                 case VirtualKey.R:
                     _core.Sync();
                     break;
@@ -752,7 +755,9 @@ public sealed partial class MainWindow
         var now = DateTimeOffset.Now;
         foreach (var expired in _pendingOps.Where(p => p.Value.Deadline < now).Select(p => p.Key).ToList())
         {
+            var op = _pendingOps[expired];
             _pendingOps.Remove(expired);
+            LogPendingOpExpired(expired, op);
         }
     }
 
@@ -786,7 +791,11 @@ public sealed partial class MainWindow
                 PendingOpKind.Copy => true,
                 _ => false
             };
-            if (clear) _pendingOps.Remove(id);
+            if (clear)
+            {
+                _pendingOps.Remove(id);
+                LogPendingOpCompleted(id, op);
+            }
         }
         PruneExpiredPendingOps();
     }

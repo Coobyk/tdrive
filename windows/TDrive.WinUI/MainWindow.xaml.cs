@@ -60,8 +60,10 @@ public sealed partial class MainWindow : Window
         UnadoptedListView.ItemsSource = _unadopted;
         AccountsListView.ItemsSource = _accounts;
         TransfersListView.ItemsSource = _transfers;
+        ActivityListView.ItemsSource = _activityEntries;
         FavoriteChips.ItemsSource = _favoriteChipItems;
         LoadFolderStyles();
+        LoadActivityEntries();
         UpdateSortChrome();
         UpdateSelectionActionBar();
 
@@ -191,6 +193,7 @@ public sealed partial class MainWindow : Window
     {
         if (!root.TryGetProperty("event", out var evProp)) return;
         var kind = evProp.GetString();
+        TapCoreEventForActivity(root);
 
         switch (kind)
         {
@@ -292,6 +295,7 @@ public sealed partial class MainWindow : Window
                 _vaultConfigured = root.GetProperty("configured").GetBoolean();
                 _vaultUnlocked = root.GetProperty("unlocked").GetBoolean();
                 _vaultHint = root.TryGetProperty("hint", out var vh) ? (vh.GetString() ?? "") : "";
+                CompleteVaultHelloEnrollmentIfNeeded();
                 UpdateVaultBadge();
                 break;
 
@@ -317,7 +321,22 @@ public sealed partial class MainWindow : Window
 
             case "InviteLink":
                 var link = root.GetProperty("link").GetString() ?? "";
-                ShowInfo("Invite link", link, InfoBarSeverity.Success, copyText: link);
+                if (_activeSharingView is not null)
+                {
+                    _activeSharingView.SetInviteLink(link);
+                }
+                else
+                {
+                    ShowInfo("Invite link", link, InfoBarSeverity.Success, copyText: link);
+                }
+                break;
+
+            case "JoinRequests":
+                HandleJoinRequestsEvent(root);
+                break;
+
+            case "ShareActionResult":
+                HandleShareActionResultEvent(root);
                 break;
 
             case "ThumbnailFailed":
@@ -385,6 +404,7 @@ public sealed partial class MainWindow : Window
                 {
                     _activeAccountId = activeId;
                     LoadFolderStyles();
+                    LoadActivityEntries();
                     RebuildVisibleEntries();
                 }
                 if (root.TryGetProperty("accounts", out var accArr))
@@ -971,65 +991,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task HandleVaultActionAsync()
-    {
-        if (!_vaultConfigured)
-        {
-            var pw = new PasswordBox { Header = "Vault passphrase" };
-            var hint = new TextBox { Header = "Hint (optional)", PlaceholderText = "Stored unencrypted in the channel" };
-            var stack = new StackPanel { Spacing = 10 };
-            stack.Children.Add(new TextBlock
-            {
-                Text = "Client-side ChaCha20-Poly1305 encryption protects future uploads with a passphrase only you know.",
-                TextWrapping = TextWrapping.Wrap
-            });
-            stack.Children.Add(pw);
-            stack.Children.Add(hint);
-
-            var dialog = new ContentDialog
-            {
-                Title = "Enable drive encryption",
-                Content = stack,
-                PrimaryButtonText = "Enable",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = Content.XamlRoot
-            };
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrEmpty(pw.Password))
-            {
-                _core.EnableEncryption(pw.Password, hint.Text.Trim());
-            }
-        }
-        else if (_vaultUnlocked)
-        {
-            _core.LockVault();
-        }
-        else
-        {
-            var pw = new PasswordBox { Header = "Vault passphrase" };
-            var stack = new StackPanel { Spacing = 10 };
-            if (!string.IsNullOrWhiteSpace(_vaultHint))
-            {
-                stack.Children.Add(new TextBlock { Text = $"Hint: {_vaultHint}", TextWrapping = TextWrapping.Wrap });
-            }
-            stack.Children.Add(pw);
-
-            var dialog = new ContentDialog
-            {
-                Title = "Unlock encrypted drive",
-                Content = stack,
-                PrimaryButtonText = "Unlock",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = Content.XamlRoot
-            };
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrEmpty(pw.Password))
-            {
-                _core.UnlockVault(pw.Password);
-            }
-        }
-    }
-
     private async Task ShowOptimizeDialogAsync(int dead, int scanned)
     {
         if (dead == 0)
@@ -1325,10 +1286,20 @@ public sealed partial class MainWindow : Window
     private async void CreateSharedDrive_Click(object sender, RoutedEventArgs e)
     {
         var box = new TextBox { Header = "Shared drive title", PlaceholderText = "Team Drive" };
+        var approvalToggle = new ToggleSwitch
+        {
+            Header = "Require approval for new members",
+            OnContent = "Admins approve join requests",
+            OffContent = "Anyone with the link can join",
+            IsOn = true
+        };
+        var stack = new StackPanel { Spacing = 12 };
+        stack.Children.Add(box);
+        stack.Children.Add(approvalToggle);
         var dialog = new ContentDialog
         {
             Title = "Create shared drive",
-            Content = box,
+            Content = stack,
             PrimaryButtonText = "Create",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -1336,7 +1307,7 @@ public sealed partial class MainWindow : Window
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(box.Text))
         {
-            _core.CreateSharedChannel(box.Text.Trim());
+            _core.CreateSharedChannel(box.Text.Trim(), approvalToggle.IsOn);
         }
     }
 
