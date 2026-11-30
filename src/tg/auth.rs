@@ -203,6 +203,9 @@ impl Worker {
         self.namespace = Arc::new(Namespace::new());
         self.sources = crate::sources::SourcesStore::default();
         self.source_candidates_cache.clear();
+        self.backup_ledger = None;
+        self.backup_active.clear();
+        self.backup_scanning.clear();
     }
 
     /// Swap the journal for the slot the active dir now points at —

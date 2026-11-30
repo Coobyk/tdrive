@@ -2,6 +2,8 @@ pub mod archive;
 #[cfg(feature = "gui")]
 mod assets;
 mod cli;
+pub mod backup_ledger;
+mod backup_scan;
 pub mod config;
 mod crypto;
 pub mod daemon;
