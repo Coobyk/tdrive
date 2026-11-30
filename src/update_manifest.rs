@@ -25,7 +25,7 @@ pub const NEXT_PUBLIC_KEY_ENV: &str = "TDRIVE_UPDATE_NEXT_PUBLIC_KEY";
 /// replace it with the public key printed by `tdrive-update-manifest keygen` before
 /// publishing signed releases. Never put the private key in this repository.
 pub const EMBEDDED_UPDATE_PUBLIC_KEY_HEX: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+    "37149ea9e998390a893ba104c3211e8e08aec160616d30c0e69393a761d1e565";
 
 const MANIFEST_DOMAIN: &[u8] = b"TDrive update manifest v1\0";
 const ROTATION_DOMAIN: &[u8] = b"TDrive update key rotation v1\0";
@@ -764,7 +764,8 @@ mod tests {
     }
 
     #[test]
-    fn embedded_placeholder_is_not_a_valid_trust_root() {
-        assert!(UpdateTrustStore::embedded().is_err());
+    fn embedded_key_is_a_valid_trust_root() {
+        assert_ne!(EMBEDDED_UPDATE_PUBLIC_KEY_HEX, PLACEHOLDER_PUBLIC_KEY_HEX);
+        assert!(UpdateTrustStore::embedded().is_ok());
     }
 }
