@@ -1,6 +1,269 @@
 //! Upload engine — single files, archives, directory walks, multipart
-//! staging, part sends, journal resume.
+//! staging, byte-level MTProto session resume, and journal reconciliation.
 use super::*;
+use base64::Engine as _;
+use crate::remote::{CheckpointHook, new_upload_session, upload_file_session};
+
+const SINGLE_SESSION_PART: i32 = -1;
+const B64: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+fn encrypted_staging_path(uuid: &str) -> PathBuf {
+    config::staging_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(format!("tdrive-enc-{uuid}.bin"))
+}
+
+/// A file is published when the namespace contains a visibility op tagged
+/// with the same upload uuid. This covers the crash window after Telegram
+/// accepted the op but before the local journal caught up.
+fn published_upload_msg(ns: &Namespace, upload_uuid: &str) -> Option<i64> {
+    ns.files
+        .values()
+        .find(|f| f.upload_uuid == upload_uuid)
+        .map(|f| f.msg_id)
+}
+
+/// Reconcile a journaled job with the projected op log. Returns true when
+/// the file is already visible; otherwise fills in any part message ids the
+/// projection proves were accepted. Only exact `(index, size)` part matches
+/// are reused — wrong-size messages can never satisfy a receipt.
+fn reconcile_upload_job(ns: &Namespace, job: &mut UploadJob) -> bool {
+    if let Some(msg_id) = published_upload_msg(ns, &job.upload_uuid) {
+        job.manifest_msg_id = Some(msg_id);
+        return true;
+    }
+    if job.is_multipart() {
+        for (pix, msg_id, size) in ns.part_entries(&job.upload_uuid) {
+            if let Some(p) = job.parts.get_mut(pix as usize) {
+                if p.index == pix && p.size == size {
+                    p.msg_id = Some(msg_id);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn uploaded_bytes(job: &UploadJob) -> i64 {
+    if job.is_multipart() {
+        job.parts
+            .iter()
+            .map(|p| {
+                if p.msg_id.is_some() {
+                    p.size
+                } else {
+                    p.session
+                        .as_ref()
+                        .map(|s| s.accepted_bytes())
+                        .unwrap_or(0)
+                }
+            })
+            .sum()
+    } else {
+        job.single_session
+            .as_ref()
+            .map(|s| s.accepted_bytes())
+            .unwrap_or(0)
+    }
+}
+
+async fn patch_upload_job(
+    ctx: &TransferCtx,
+    uuid: &str,
+    local_path: Option<PathBuf>,
+    stored_size: Option<i64>,
+    parts: Option<Vec<PartReceipt>>,
+    enc_salt_b64: Option<String>,
+    enc_header_b64: Option<String>,
+    manifest_msg_id: Option<i64>,
+    paused: Option<bool>,
+) -> Result<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ctx.journal(Command::UploadJobPatch {
+        uuid: uuid.to_string(),
+        local_path,
+        stored_size,
+        parts,
+        enc_salt_b64,
+        enc_header_b64,
+        manifest_msg_id,
+        paused,
+        ack: Some(tx),
+    });
+    let ok = rx.await.context("worker stopped while journaling upload")?;
+    anyhow::ensure!(ok, "upload job is no longer journaled");
+    Ok(())
+}
+
+async fn patch_upload_session(
+    ctx: &TransferCtx,
+    uuid: &str,
+    part_index: i32,
+    session: TelegramUploadSession,
+) -> Result<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ctx.journal(Command::UploadSessionPatch {
+        uuid: uuid.to_string(),
+        part_index,
+        session,
+        ack: Some(tx),
+    });
+    let ok = rx.await.context("worker stopped while journaling upload")?;
+    anyhow::ensure!(ok, "upload session is no longer journaled");
+    Ok(())
+}
+
+async fn confirm_chunk(
+    ctx: &TransferCtx,
+    uuid: String,
+    part_index: i32,
+    receipt: UploadChunkReceipt,
+) -> Result<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ctx.journal(Command::UploadChunkConfirmed {
+        uuid,
+        part_index,
+        receipt,
+        ack: tx,
+    });
+    let ok = rx.await.context("worker stopped while journaling chunk")?;
+    anyhow::ensure!(ok, "upload chunk receipt rejected by journal");
+    Ok(())
+}
+
+fn chunk_checkpoint(ctx: &TransferCtx, uuid: &str, part_index: i32) -> CheckpointHook {
+    let ctx = ctx.clone();
+    let uuid = uuid.to_string();
+    std::sync::Arc::new(move |receipt| {
+        let ctx = ctx.clone();
+        let uuid = uuid.clone();
+        Box::pin(async move { confirm_chunk(&ctx, uuid, part_index, receipt).await })
+    })
+}
+
+/// Prepare the exact byte stream a job uploads. Encrypted jobs persist the
+/// TDE1 salt/header before encryption starts, then regenerate the identical
+/// ciphertext stream on every resume. Regeneration is deliberate: a torn or
+/// partially flushed staged ciphertext is never trusted just because its
+/// length looks right.
+async fn prepare_upload_bytes(ctx: &TransferCtx, job: &mut UploadJob) -> Result<()> {
+    if !job.source_identity_matches() {
+        anyhow::bail!("upload source changed or is missing — refusing to mix byte streams");
+    }
+    if !job.encrypted {
+        job.local_path = job.source_path.clone();
+        return Ok(());
+    }
+
+    let plaintext_size = job.logical_source_size() as u64;
+    let header = if job.enc_header_b64.is_empty() {
+        let header = crypto::new_tde1_header(plaintext_size)?;
+        let encoded = crypto::encode_tde1_header(&header);
+        let header_b64 = B64.encode(encoded);
+        let salt_b64 = B64.encode(header.salt);
+        patch_upload_job(
+            ctx,
+            &job.upload_uuid,
+            None,
+            None,
+            None,
+            Some(salt_b64.clone()),
+            Some(header_b64.clone()),
+            None,
+            None,
+        )
+        .await?;
+        job.enc_salt_b64 = salt_b64;
+        job.enc_header_b64 = header_b64;
+        header
+    } else {
+        let bytes = B64
+            .decode(&job.enc_header_b64)
+            .context("stored encryption header is corrupt")?;
+        crypto::decode_tde1_header(&bytes).context("stored encryption header is corrupt")?
+    };
+
+    let master = ctx.wait_for_master_key().await?;
+    let ct_path = encrypted_staging_path(&job.upload_uuid);
+    let pt = job.source_path.clone();
+    let ct = ct_path.clone();
+    let stored_len = tokio::task::spawn_blocking(move || {
+        crypto::encrypt_file_with_header(&master, &pt, &ct, &header)
+    })
+    .await?? as i64;
+    job.local_path = ct_path.clone();
+    job.stored_size = stored_len;
+
+    if job.is_multipart() {
+        for (i, p) in job.parts.iter_mut().enumerate() {
+            let start = i as i64 * MAX_PART_BYTES;
+            p.size = (job.stored_size - start).min(MAX_PART_BYTES);
+        }
+    }
+    patch_upload_job(
+        ctx,
+        &job.upload_uuid,
+        Some(ct_path),
+        Some(job.stored_size),
+        job.is_multipart().then(|| job.parts.clone()),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Return a durable, source-verified MTProto session for one uploaded byte
+/// range. Accepted chunks are re-hashed locally before reuse; mismatches are
+/// forgotten and uploaded again rather than mixed into the output stream.
+async fn verified_upload_session(
+    ctx: &TransferCtx,
+    job: &UploadJob,
+    part_index: i32,
+    base_offset: u64,
+    size: u64,
+) -> Result<TelegramUploadSession> {
+    let existing = if part_index == SINGLE_SESSION_PART {
+        job.single_session.clone()
+    } else {
+        job.parts
+            .get(part_index as usize)
+            .and_then(|p| p.session.clone())
+    };
+    let mut session = match existing {
+        Some(s) => {
+            anyhow::ensure!(
+                s.size == size as i64,
+                "journaled upload session size mismatch"
+            );
+            s
+        }
+        None => {
+            let s = new_upload_session(&job.local_path, base_offset, size).await?;
+            patch_upload_session(ctx, &job.upload_uuid, part_index, s.clone()).await?;
+            s
+        }
+    };
+
+    if session.accepted.is_empty() {
+        return Ok(session);
+    }
+    let mut verifying = session.clone();
+    let path = job.local_path.clone();
+    let (verification, verified) = tokio::task::spawn_blocking(move || {
+        let verification = verifying.verify_accepted(&path, base_offset)?;
+        Ok::<_, anyhow::Error>((verification, verifying))
+    })
+    .await??;
+    session = verified;
+    if verification.dropped > 0 {
+        patch_upload_session(ctx, &job.upload_uuid, part_index, session.clone()).await?;
+    }
+    Ok(session)
+}
 
 impl Worker {
     pub(super) async fn resume_uploads(&mut self) -> Result<()> {
@@ -8,18 +271,79 @@ impl Worker {
             .channel()
             .map(|p| p.id.bare_id_unchecked())
             .unwrap_or(0);
+        // Rows with a publication id are finished by definition; they only
+        // exist when the process died in the small post-publish cleanup gap.
+        self.journal
+            .uploads
+            .retain(|j| j.manifest_msg_id.is_none());
         let jobs: Vec<UploadJob> = self
             .journal
             .resumable_uploads(channel_id)
             .into_iter()
             .cloned()
             .collect();
-        for job in jobs {
+        for mut job in jobs {
+            // Reconcile before retrying anything: an uncertain manifest or
+            // part publication may already be visible in the freshly synced
+            // namespace, in which case no byte is sent again.
+            let published = reconcile_upload_job(&self.namespace, &mut job);
+            if published {
+                self.journal
+                    .uploads
+                    .retain(|j| j.upload_uuid != job.upload_uuid);
+                self.save_journal();
+                continue;
+            }
+            if let Some(stored) = self
+                .journal
+                .uploads
+                .iter_mut()
+                .find(|j| j.upload_uuid == job.upload_uuid)
+            {
+                *stored = job.clone();
+            }
+            if !job.source_identity_matches() {
+                if let Some(stored) = self
+                    .journal
+                    .uploads
+                    .iter_mut()
+                    .find(|j| j.upload_uuid == job.upload_uuid)
+                {
+                    stored.paused = true;
+                }
+                let id = upload_transfer_id(&job.upload_uuid);
+                self.paused_uploads.insert(id.clone());
+                self.emit(Event::Transfer(TransferUpdate {
+                    id,
+                    label: job.name.clone(),
+                    sent: uploaded_bytes(&job),
+                    total: job.stored_size,
+                    state: TransferState::Paused,
+                }));
+                self.emit(Event::Error {
+                    context: "upload",
+                    message: format!(
+                        "{}: source changed or is missing; upload paused instead of mixing bytes",
+                        job.name
+                    ),
+                });
+                self.save_journal();
+                continue;
+            }
+            self.save_journal();
             let id = upload_transfer_id(&job.upload_uuid);
             let name = job.name.clone();
-            if let Err(e) = self.spawn_cancellable(&id, &name, move |ctx| async move {
-                Self::run_upload_task(&ctx, job).await
-            }) {
+            let multipart = job.is_multipart();
+            let spawn = if multipart {
+                self.spawn_cancellable(&id, &name, move |ctx| async move {
+                    Self::run_upload_task(&ctx, job).await
+                })
+            } else {
+                self.spawn_cancellable(&id, &name, move |ctx| async move {
+                    Self::run_single_upload_task(&ctx, job).await
+                })
+            };
+            if let Err(e) = spawn {
                 self.emit(Event::Error {
                     context: "upload",
                     message: format!("{e:#}"),
@@ -88,20 +412,42 @@ impl Worker {
             .await
     }
 
-    /// `key` drives the transfer id — a resumed single upload re-runs
-    /// under its original id so the row continues in place.
+    /// `key` drives the transfer id — a resumed upload re-runs under its
+    /// original id so the row continues in place. Every upload, including a
+    /// single-body file, is journaled before its task starts.
     pub(super) async fn upload_keyed(
         &mut self,
         path: PathBuf,
         parent: String,
         key: String,
     ) -> Result<()> {
+        if let Some(job) = self
+            .journal
+            .uploads
+            .iter()
+            .find(|j| j.upload_uuid == key)
+            .cloned()
+        {
+            let id = upload_transfer_id(&key);
+            let name = job.name.clone();
+            return if job.is_multipart() {
+                self.spawn_cancellable(&id, &name, move |ctx| async move {
+                    Self::run_upload_task(&ctx, job).await
+                })
+            } else {
+                self.spawn_cancellable(&id, &name, move |ctx| async move {
+                    Self::run_single_upload_task(&ctx, job).await
+                })
+            };
+        }
+
         let plaintext_size = std::fs::metadata(&path).context("stat upload")?.len() as i64;
         let (source_size, source_mtime_secs, source_mtime_nanos) =
             crate::journal::source_identity(&path);
         // TDrive rejects empty plaintext only when unencrypted — the TDE1
         // header makes the stored ciphertext non-empty.
-        if plaintext_size == 0 && self.master_key.lock().unwrap().is_none() {
+        let encrypted = self.master_key.lock().unwrap().is_some();
+        if plaintext_size == 0 && !encrypted {
             return Err(anyhow!("empty files can't be uploaded"));
         }
         let name = path
@@ -110,90 +456,70 @@ impl Worker {
             .unwrap_or_else(|| "unnamed".into());
         let name = self.unique_remote_name(&parent, &name);
 
-        // Encryption is staged inside the task — even multi-GB encrypts
-        // never block the command loop.
-        let encrypted = self.master_key.lock().unwrap().is_some();
-        let size = plaintext_size;
-
-        if size > LARGE_FILE_MAX_BYTES {
+        if plaintext_size > LARGE_FILE_MAX_BYTES {
             return Err(anyhow!("file exceeds the maximum upload size"));
         }
-
-        let res: Result<()> = if size <= MAX_PART_BYTES {
-            let id = upload_transfer_id(&key);
-            // Single-part uploads carry no journal row — keep the
-            // intent so pause can suspend and resume can restart.
-            self.single_uploads
-                .insert(key.clone(), (path.clone(), parent.clone(), name.clone()));
-            let name2 = name.clone();
-            let id2 = id.clone();
-            self.spawn_cancellable(&id, &name, move |ctx| async move {
-                Self::upload_single_task(
-                    &ctx,
-                    id2,
-                    path,
-                    name2,
-                    parent,
-                    size,
-                    encrypted,
-                    plaintext_size,
-                )
-                .await
-            })?;
-            Ok(())
+        let stored_size = if encrypted {
+            crypto::ciphertext_size(plaintext_size as u64) as i64
         } else {
-            let channel_id = self.channel()?.id.bare_id_unchecked();
-            let part_count = (size + MAX_PART_BYTES - 1) / MAX_PART_BYTES;
+            plaintext_size
+        };
+        let channel_id = self.channel()?.id.bare_id_unchecked();
+        let multipart = stored_size > MAX_PART_BYTES;
+        let parts = if multipart {
+            let part_count = (stored_size + MAX_PART_BYTES - 1) / MAX_PART_BYTES;
             if part_count as usize > MAX_PARTS {
                 return Err(anyhow!("file would exceed the {MAX_PARTS} part limit"));
             }
-            let parts: Vec<PartReceipt> = (0..part_count as usize)
+            (0..part_count as usize)
                 .map(|i| {
                     let start = i as i64 * MAX_PART_BYTES;
                     PartReceipt {
                         index: i as i32,
                         msg_id: None,
-                        size: (size - start).min(MAX_PART_BYTES),
+                        size: (stored_size - start).min(MAX_PART_BYTES),
                         session: None,
                     }
                 })
-                .collect();
-            let job = UploadJob {
-                upload_uuid: key,
-                channel_id,
-                local_path: path.clone(),
-                source_path: path.clone(),
-                name,
-                parent,
-                stored_size: size,
-                plaintext_size,
-                source_size,
-                source_mtime_secs,
-                source_mtime_nanos,
-                encrypted,
-                enc_salt_b64: String::new(),
-                enc_header_b64: String::new(),
-                paused: false,
-                batch_id: String::new(),
-                parts,
-                single_session: None,
-                manifest_msg_id: None,
-                started_at: ops::unix_now(),
-            };
-            // TDrive only journals resumable *unencrypted* uploads —
-            // encrypted multipart resume would re-encrypt under a fresh
-            // salt and produce permanently corrupt output.
-            if !job.encrypted {
-                self.journal.uploads.push(job.clone());
-                self.save_journal();
-            }
-            let id = upload_transfer_id(&job.upload_uuid);
-            let name = job.name.clone();
-            self.spawn_cancellable(&id, &name, move |ctx| async move {
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let job = UploadJob {
+            upload_uuid: key.clone(),
+            channel_id,
+            local_path: path.clone(),
+            source_path: path.clone(),
+            name,
+            parent,
+            stored_size,
+            plaintext_size,
+            source_size,
+            source_mtime_secs,
+            source_mtime_nanos,
+            encrypted,
+            enc_salt_b64: String::new(),
+            enc_header_b64: String::new(),
+            paused: false,
+            batch_id: String::new(),
+            parts,
+            single_session: None,
+            manifest_msg_id: None,
+            started_at: ops::unix_now(),
+        };
+        self.journal.uploads.push(job.clone());
+        self.save_journal();
+        let id = upload_transfer_id(&key);
+        let label = job.name.clone();
+        if job.is_multipart() {
+            self.spawn_cancellable(&id, &label, move |ctx| async move {
                 Self::run_upload_task(&ctx, job).await
             })
-        };
-        res
+        } else {
+            self.spawn_cancellable(&id, &label, move |ctx| async move {
+                Self::run_single_upload_task(&ctx, job).await
+            })
+        }
     }
 
     /// Upload a local directory tree: mkdir ops for each subdir (the obj
@@ -350,218 +676,114 @@ impl Worker {
         self.upload(out, parent).await
     }
 
-    pub(super) async fn upload_single_task(
+    /// Complete the Telegram chunk upload for a single-body file, publish
+    /// its `f` op, and reconcile publication before sending anything again.
+    pub(super) async fn run_single_upload_task(
         ctx: &TransferCtx,
-        id: String,
-        path: PathBuf,
-        name: String,
-        parent: String,
-        size: i64,
-        encrypted: bool,
-        plaintext_size: i64,
+        mut job: UploadJob,
     ) -> Result<()> {
         let permit = ctx.upload_sem.acquire().await;
-        ctx.update(&id, &name, 0, size, TransferState::Active);
-        // Encrypt to staged ciphertext first when the vault is unlocked.
-        let stored = if encrypted {
-            let master = ctx.remote.master_key().context("drive locked")?;
-            let ct_path = config::staging_dir()
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join(format!("tdrive-enc-{}.bin", uuid::Uuid::new_v4()));
-            let pt = path.clone();
-            let ct = ct_path.clone();
-            let stored_len =
-                tokio::task::spawn_blocking(move || crypto::encrypt_file(&master, &pt, &ct))
-                    .await??;
-            Some((ct_path, stored_len as i64))
-        } else {
-            None
-        };
-        let (send_path, send_size) = stored.clone().unwrap_or((path.clone(), size));
-        let res = Self::upload_single_inner(
-            ctx,
-            &id,
-            &send_path,
-            &name,
-            &parent,
-            send_size,
-            encrypted,
-            plaintext_size,
-        )
-        .await;
-        if let Some((ct, _)) = stored {
-            let _ = std::fs::remove_file(ct);
-        }
-        match res {
-            Ok((msg_id, header)) => {
-                ctx.op_applied(header, msg_id);
-                ctx.journal(Command::TransferDone { id: id.clone() });
-                ctx.update(&id, &name, size, size, TransferState::Done);
-                drop(permit);
-                Self::publish_renditions(ctx, &path, &name, msg_id, msg_id, "", encrypted).await;
-                Ok(())
-            }
-            Err(e) => {
-                ctx.update(&id, &name, 0, size, TransferState::Failed);
-                Err(e)
-            }
-        }
-    }
+        prepare_upload_bytes(ctx, &mut job).await?;
+        let transfer_id = upload_transfer_id(&job.upload_uuid);
 
-    pub(super) async fn upload_single_inner(
-        ctx: &TransferCtx,
-        id: &str,
-        path: &PathBuf,
-        name: &str,
-        parent: &str,
-        size: i64,
-        encrypted: bool,
-        plaintext_size: i64,
-    ) -> Result<(i64, String)> {
+        if let Some(msg_id) = published_upload_msg(&ctx.remote.namespace(), &job.upload_uuid) {
+            patch_upload_job(
+                ctx,
+                &job.upload_uuid,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(msg_id),
+                None,
+            )
+            .await?;
+            ctx.journal(Command::TransferDone {
+                id: transfer_id.clone(),
+            });
+            ctx.update(
+                &transfer_id,
+                &job.name,
+                job.stored_size,
+                job.stored_size,
+                TransferState::Done,
+            );
+            return Ok(());
+        }
+
+        let session = verified_upload_session(
+            ctx,
+            &job,
+            SINGLE_SESSION_PART,
+            0,
+            job.stored_size as u64,
+        )
+        .await?;
+        let initially_done = session.accepted_bytes();
+        ctx.update(
+            &transfer_id,
+            &job.name,
+            initially_done,
+            job.stored_size,
+            TransferState::Active,
+        );
+
         let uploaded = {
             let tx = ctx.tx.clone();
-            let id = id.to_string();
-            let label = name.to_string();
-            crate::remote::upload_parallel(
+            let id = transfer_id.clone();
+            let label = job.name.clone();
+            let total = job.stored_size;
+            upload_file_session(
                 &ctx.remote.client,
-                path,
+                &job.local_path,
                 0,
-                size as u64,
-                name.to_string(),
+                job.name.clone(),
                 4,
+                &session,
                 move |sent| {
                     let _ = tx.try_send(Event::Transfer(TransferUpdate {
                         id: id.clone(),
                         label: label.clone(),
                         sent,
-                        total: size,
+                        total,
                         state: TransferState::Active,
                     }));
                 },
+                chunk_checkpoint(ctx, &job.upload_uuid, SINGLE_SESSION_PART),
+                Some(ctx.token.clone()),
             )
             .await?
         };
+
         let caption = wire::format(&ops::file_upload(
-            parent.to_string(),
-            name.to_string(),
-            size,
-            encrypted,
-            plaintext_size,
-            id.strip_prefix("up:").unwrap_or(id),
-        ));
-        let msg = ctx
-            .remote
-            .client
-            .send_message(
-                ctx.peer,
-                InputMessage::new().document(uploaded).text(caption.clone()),
-            )
-            .await?;
-        let id = msg.id() as i64;
-        if id <= 0 {
-            anyhow::bail!("send outcome unknown (msg id 0)");
-        }
-        Ok((id, caption))
-    }
-
-    /// Continue (or start) a multipart journal job until the manifest lands.
-    /// The upload state machine — runs on a spawned task so the command
-    /// loop stays responsive; journal/namespace writes flow back via
-    /// Commands on `ctx.cmd`.
-    pub(super) async fn run_upload_task(ctx: &TransferCtx, mut job: UploadJob) -> Result<()> {
-        let permit = ctx.upload_sem.acquire().await;
-        // Encrypt to staged ciphertext when the vault is unlocked — done
-        // inside the task so even a multi-GB encrypt never blocks the loop.
-        if job.encrypted && (!job.local_path.exists() || job.local_path == job.source_path) {
-            let master = ctx
-                .remote
-                .master_key()
-                .context("drive locked — cannot resume encrypted upload")?;
-            let ct_path = config::staging_dir()
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join(format!("tdrive-enc-{}.bin", uuid::Uuid::new_v4()));
-            let pt = job.source_path.clone();
-            let ct = ct_path.clone();
-            tokio::task::spawn_blocking(move || crypto::encrypt_file(&master, &pt, &ct)).await??;
-            job.local_path = ct_path.clone();
-            job.stored_size = std::fs::metadata(&ct_path)
-                .map(|m| m.len() as i64)
-                .unwrap_or(job.stored_size);
-            for (i, p) in job.parts.iter_mut().enumerate() {
-                let start = i as i64 * MAX_PART_BYTES;
-                p.size = (job.stored_size - start).min(MAX_PART_BYTES);
-            }
-            ctx.journal(Command::UploadJobPatch {
-                uuid: job.upload_uuid.clone(),
-                local_path: ct_path,
-                manifest_msg_id: None,
-            });
-        }
-
-        let token = &ctx.token;
-        let transfer_id = upload_transfer_id(&job.upload_uuid);
-        let already: i64 = job
-            .parts
-            .iter()
-            .filter(|p| p.msg_id.is_some())
-            .map(|p| p.size)
-            .sum();
-        ctx.update(
-            &transfer_id,
-            &job.name,
-            already,
-            job.stored_size,
-            TransferState::Active,
-        );
-
-        let pending: Vec<i32> = job.pending_parts();
-        for idx in pending {
-            if token.is_cancelled() {
-                return Err(anyhow!("upload cancelled"));
-            }
-            let part = job.parts[idx as usize].clone();
-            let offset = idx as i64 * MAX_PART_BYTES;
-            let msg_id = Self::send_part(ctx, &job, part.index, offset, part.size).await?;
-            job.parts[idx as usize].msg_id = Some(msg_id);
-            ctx.journal(Command::UploadPartConfirmed {
-                uuid: job.upload_uuid.clone(),
-                pix: idx,
-                msg_id,
-            });
-            let done: i64 = job
-                .parts
-                .iter()
-                .filter(|p| p.msg_id.is_some())
-                .map(|p| p.size)
-                .sum();
-            ctx.update(
-                &transfer_id,
-                &job.name,
-                done,
-                job.stored_size,
-                TransferState::Active,
-            );
-        }
-
-        // Manifest — the file's visibility boundary.
-        let manifest = ops::file_manifest(
-            job.upload_uuid.clone(),
             job.parent.clone(),
             job.name.clone(),
-            job.parts.len() as i32,
             job.stored_size,
-            job.started_at,
             job.encrypted,
             job.plaintext_size,
-        );
-        let header = wire::format(&manifest);
-        let msg_id = ctx.send_op(&header).await?;
-        ctx.op_applied(header, msg_id);
-        ctx.journal(Command::UploadJobPatch {
-            uuid: job.upload_uuid.clone(),
-            local_path: job.local_path.clone(),
-            manifest_msg_id: Some(msg_id),
-        });
+            job.upload_uuid.clone(),
+        ));
+        let msg_id = ctx
+            .remote
+            .send_doc_op(ctx.peer, uploaded, &caption)
+            .await?;
+        if msg_id <= 0 {
+            anyhow::bail!("send outcome unknown (msg id 0)");
+        }
+        patch_upload_job(
+            ctx,
+            &job.upload_uuid,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(msg_id),
+            None,
+        )
+        .await?;
+        ctx.op_applied(caption, msg_id);
         ctx.journal(Command::TransferDone {
             id: transfer_id.clone(),
         });
@@ -572,6 +794,139 @@ impl Worker {
             job.stored_size,
             TransferState::Done,
         );
+        if job.local_path != job.source_path {
+            let _ = std::fs::remove_file(&job.local_path);
+        }
+        drop(permit);
+        Self::publish_renditions(
+            ctx,
+            &job.source_path,
+            &job.name,
+            msg_id,
+            msg_id,
+            "",
+            job.encrypted,
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Continue (or start) a multipart journal job until the manifest lands.
+    /// The upload state machine — runs on a spawned task so the command
+    /// loop stays responsive; journal/namespace writes flow back via
+    /// Commands on `ctx.cmd`.
+    pub(super) async fn run_upload_task(ctx: &TransferCtx, mut job: UploadJob) -> Result<()> {
+        let permit = ctx.upload_sem.acquire().await;
+        prepare_upload_bytes(ctx, &mut job).await?;
+        let transfer_id = upload_transfer_id(&job.upload_uuid);
+        let mut done = uploaded_bytes(&job);
+        ctx.update(
+            &transfer_id,
+            &job.name,
+            done,
+            job.stored_size,
+            TransferState::Active,
+        );
+
+        if reconcile_upload_job(&ctx.remote.namespace(), &mut job) {
+            patch_upload_job(
+                ctx,
+                &job.upload_uuid,
+                None,
+                None,
+                None,
+                None,
+                None,
+                job.manifest_msg_id,
+                None,
+            )
+            .await?;
+            ctx.journal(Command::TransferDone {
+                id: transfer_id.clone(),
+            });
+            ctx.update(
+                &transfer_id,
+                &job.name,
+                job.stored_size,
+                job.stored_size,
+                TransferState::Done,
+            );
+            return Ok(());
+        }
+
+        let token = &ctx.token;
+        let pending: Vec<i32> = job.pending_parts();
+        for idx in pending {
+            if token.is_cancelled() {
+                return Err(anyhow!("upload cancelled"));
+            }
+            let offset = idx as i64 * MAX_PART_BYTES;
+            let size = job.parts[idx as usize].size;
+            let session = verified_upload_session(ctx, &job, idx, offset as u64, size as u64).await?;
+            job.parts[idx as usize].session = Some(session);
+            let msg_id = Self::send_part(ctx, &job, idx, offset, size).await?;
+            job.parts[idx as usize].msg_id = Some(msg_id);
+            ctx.journal(Command::UploadPartConfirmed {
+                uuid: job.upload_uuid.clone(),
+                pix: idx,
+                msg_id,
+            });
+            done = uploaded_bytes(&job);
+            ctx.update(
+                &transfer_id,
+                &job.name,
+                done,
+                job.stored_size,
+                TransferState::Active,
+            );
+        }
+
+        // Manifest — the file's visibility boundary. Check the projection
+        // one final time before sending: a prior attempt may have been
+        // accepted while the local journal write was lost.
+        let msg_id = if reconcile_upload_job(&ctx.remote.namespace(), &mut job) {
+            job.manifest_msg_id.context("reconciled manifest id")?
+        } else {
+            let manifest = ops::file_manifest(
+                job.upload_uuid.clone(),
+                job.parent.clone(),
+                job.name.clone(),
+                job.parts.len() as i32,
+                job.stored_size,
+                job.started_at,
+                job.encrypted,
+                job.plaintext_size,
+            );
+            let header = wire::format(&manifest);
+            let msg_id = ctx.send_op(&header).await?;
+            ctx.op_applied(header, msg_id);
+            msg_id
+        };
+        patch_upload_job(
+            ctx,
+            &job.upload_uuid,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(msg_id),
+            None,
+        )
+        .await?;
+        ctx.journal(Command::TransferDone {
+            id: transfer_id.clone(),
+        });
+        ctx.update(
+            &transfer_id,
+            &job.name,
+            job.stored_size,
+            job.stored_size,
+            TransferState::Done,
+        );
+        if job.local_path != job.source_path {
+            let _ = std::fs::remove_file(&job.local_path);
+        }
         // Free the queue slot — renditions are best-effort background
         // sends, not part of the upload's critical path.
         drop(permit);
@@ -596,50 +951,82 @@ impl Worker {
         size: i64,
     ) -> Result<i64> {
         let part_name = part_attachment_name(&job.name, index, job.parts.len() as i32);
+        let session = job.parts[index as usize]
+            .session
+            .clone()
+            .context("multipart upload session missing")?;
+        let prior: i64 = job
+            .parts
+            .iter()
+            .filter(|p| p.index != index && p.msg_id.is_some())
+            .map(|p| p.size)
+            .sum();
         let uploaded = {
             let tx = ctx.tx.clone();
             let id = upload_transfer_id(&job.upload_uuid);
             let label = job.name.clone();
             let total = job.stored_size;
-            let base: i64 = job
-                .parts
-                .iter()
-                .filter(|p| p.msg_id.is_some())
-                .map(|p| p.size)
-                .sum();
-            crate::remote::upload_parallel(
+            upload_file_session(
                 &ctx.remote.client,
                 &job.local_path,
                 offset as u64,
-                size as u64,
                 part_name,
                 4,
+                &session,
                 move |sent| {
                     let _ = tx.try_send(Event::Transfer(TransferUpdate {
                         id: id.clone(),
                         label: label.clone(),
-                        sent: base + sent,
+                        sent: prior + sent,
                         total,
                         state: TransferState::Active,
                     }));
                 },
+                chunk_checkpoint(ctx, &job.upload_uuid, index),
+                Some(ctx.token.clone()),
             )
             .await?
         };
         let caption = wire::format(&ops::file_part(job.upload_uuid.clone(), index, size));
-        let msg = ctx
+        let msg_id = ctx
             .remote
-            .client
-            .send_message(
-                ctx.peer,
-                InputMessage::new().document(uploaded).text(caption),
-            )
+            .send_doc_op(ctx.peer, uploaded, &caption)
             .await?;
-        let id = msg.id() as i64;
-        if id <= 0 {
+        if msg_id <= 0 {
             anyhow::bail!("send outcome unknown (msg id 0)");
         }
-        Ok(id)
+        Ok(msg_id)
+    }
+
+    /// Discard an unpublished upload job. Only message ids the journal
+    /// proves this client owns are deleted; uncertain/unjournaled messages
+    /// are deliberately left untouched rather than deleting by guesswork.
+    pub(super) async fn discard_upload_job(&mut self, uuid: &str) -> Result<()> {
+        let Some(job) = self
+            .journal
+            .uploads
+            .iter()
+            .find(|j| j.upload_uuid == uuid)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let published = job.manifest_msg_id.is_some()
+            || published_upload_msg(&self.namespace, uuid).is_some();
+        if !published {
+            let owned: Vec<i64> = job.parts.iter().filter_map(|p| p.msg_id).collect();
+            if !owned.is_empty() {
+                self.remote()?.delete_bodies(&owned).await?;
+            }
+        }
+        if job.local_path != job.source_path {
+            let _ = std::fs::remove_file(&job.local_path);
+        } else if job.encrypted {
+            let _ = std::fs::remove_file(encrypted_staging_path(uuid));
+        }
+        self.journal.uploads.retain(|j| j.upload_uuid != uuid);
+        self.save_journal();
+        Ok(())
     }
 }
 
@@ -652,4 +1039,88 @@ pub(super) fn part_attachment_name(original: &str, index: i32, count: i32) -> St
         return original.to_string();
     }
     format!("{original}.part{index}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire;
+
+    #[test]
+    fn reconcile_marks_matching_projected_parts() {
+        let uuid = "upload-1";
+        let mut ns = Namespace::new();
+        let part = ops::file_part(uuid, 1, 123);
+        assert!(ns.apply_message(99, &wire::format(&part)));
+        let mut job = UploadJob {
+            upload_uuid: uuid.into(),
+            channel_id: 1,
+            local_path: PathBuf::new(),
+            source_path: PathBuf::new(),
+            name: "x".into(),
+            parent: String::new(),
+            stored_size: 300,
+            plaintext_size: 300,
+            source_size: 300,
+            source_mtime_secs: 1,
+            source_mtime_nanos: 1,
+            encrypted: false,
+            enc_salt_b64: String::new(),
+            enc_header_b64: String::new(),
+            paused: false,
+            batch_id: String::new(),
+            parts: vec![
+                PartReceipt {
+                    index: 0,
+                    msg_id: None,
+                    size: 177,
+                    session: None,
+                },
+                PartReceipt {
+                    index: 1,
+                    msg_id: None,
+                    size: 123,
+                    session: None,
+                },
+            ],
+            single_session: None,
+            manifest_msg_id: None,
+            started_at: 1,
+        };
+        assert!(!reconcile_upload_job(&ns, &mut job));
+        assert_eq!(job.parts[0].msg_id, None);
+        assert_eq!(job.parts[1].msg_id, Some(99));
+    }
+
+    #[test]
+    fn reconcile_detects_published_manifest_before_retry() {
+        let uuid = "upload-2";
+        let mut ns = Namespace::new();
+        let manifest = ops::file_manifest(uuid, "", "big", 2, 300, 1, false, 300);
+        assert!(ns.apply_message(77, &wire::format(&manifest)));
+        let mut job = UploadJob {
+            upload_uuid: uuid.into(),
+            channel_id: 1,
+            local_path: PathBuf::new(),
+            source_path: PathBuf::new(),
+            name: "big".into(),
+            parent: String::new(),
+            stored_size: 300,
+            plaintext_size: 300,
+            source_size: 300,
+            source_mtime_secs: 1,
+            source_mtime_nanos: 1,
+            encrypted: false,
+            enc_salt_b64: String::new(),
+            enc_header_b64: String::new(),
+            paused: false,
+            batch_id: String::new(),
+            parts: Vec::new(),
+            single_session: None,
+            manifest_msg_id: None,
+            started_at: 1,
+        };
+        assert!(reconcile_upload_job(&ns, &mut job));
+        assert_eq!(job.manifest_msg_id, Some(77));
+    }
 }
