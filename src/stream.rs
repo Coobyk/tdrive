@@ -455,16 +455,25 @@ async fn cached_read_range(
     if start >= end {
         return Ok(Vec::new());
     }
+    let cache_capacity = state.byte_cache.lock().unwrap().capacity_bytes() as u64;
+    if end - start > cache_capacity / 2 {
+        // Very large/full-file reads would evict their own leading blocks
+        // before assembly. Bypass the cache; normal player range requests
+        // still take the cached path.
+        return remote
+            .read_range(&session.parts, start, end, session.encrypted)
+            .await;
+    }
     let blocks = block_count(total);
     let mut present = vec![false; blocks as usize];
     {
-        let mut cache = state.byte_cache.lock().unwrap();
+        let cache = state.byte_cache.lock().unwrap();
         for (i, p) in present.iter_mut().enumerate() {
             let key = CacheKey {
                 session: token.into(),
                 block: i as u64,
             };
-            *p = cache.get(&key).is_some();
+            *p = cache.peek(&key).is_some();
         }
     }
     let sequential = session.access.is_sequential(start);

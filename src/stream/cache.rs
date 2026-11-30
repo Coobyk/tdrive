@@ -48,6 +48,12 @@ impl ByteLru {
         Some(bytes)
     }
 
+    /// Presence lookup that does not alter recency — scan planning must not
+    /// mark every cached block as used when only a small range is read.
+    pub fn peek(&self, key: &CacheKey) -> Option<Arc<Vec<u8>>> {
+        self.entries.get(key).map(|e| e.bytes.clone())
+    }
+
     pub fn insert(&mut self, key: CacheKey, bytes: Vec<u8>) {
         let len = bytes.len();
         if len > self.capacity {
@@ -83,6 +89,10 @@ impl ByteLru {
                 self.order.push_back(k);
             }
         }
+    }
+
+    pub fn capacity_bytes(&self) -> usize {
+        self.capacity
     }
 
     #[cfg(test)]
