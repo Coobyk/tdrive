@@ -223,7 +223,11 @@ impl Worker {
                 )
             })
             .collect();
-        actionable.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.key.cmp(&b.key)));
+        actionable.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.key.cmp(&b.key))
+        });
         actionable.truncate(256);
         self.emit(Event::BackupStatus(BackupStatusReport {
             drive_id: self.channel_id,
@@ -379,6 +383,26 @@ impl Worker {
     }
 
     pub(super) async fn backup_remove_source(&mut self, source_id: &str) -> Result<()> {
+        let active_keys = self
+            .backup_ledger
+            .as_ref()
+            .map(|ledger| {
+                ledger
+                    .jobs()
+                    .into_iter()
+                    .filter(|j| {
+                        j.source_id == source_id
+                            && j.status == crate::backup_ledger::BackupJobStatus::Uploading
+                    })
+                    .map(|j| j.key.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for key in active_keys {
+            if let Some(token) = self.cancels.remove(&backup_transfer_id(&key)) {
+                token.cancel();
+            }
+        }
         let Some(ledger) = self.backup_ledger.as_mut() else {
             return Err(anyhow!("no backup ledger is loaded"));
         };
@@ -735,16 +759,20 @@ impl Worker {
         self.cancels.remove(&backup_transfer_id(&key));
         let now = ops::unix_now();
         if let Some(ledger) = self.backup_ledger.as_mut() {
-            match outcome {
-                BackupUploadOutcome::Complete { message_id } => {
-                    ledger.complete_job(&key, message_id, now)?
-                }
-                BackupUploadOutcome::NotStarted => ledger.defer_job(&key, now)?,
-                BackupUploadOutcome::Failed { error } => {
-                    ledger.fail_job(&key, &error, now)?;
-                }
-                BackupUploadOutcome::Uncertain { error } => {
-                    ledger.hold_uncertain_job(&key, &error, now)?
+            // A removed source drops unfinished rows immediately; its already-
+            // cancelled in-flight task can still report an outcome afterwards.
+            if ledger.job(&key).is_some() {
+                match outcome {
+                    BackupUploadOutcome::Complete { message_id } => {
+                        ledger.complete_job(&key, message_id, now)?
+                    }
+                    BackupUploadOutcome::NotStarted => ledger.defer_job(&key, now)?,
+                    BackupUploadOutcome::Failed { error } => {
+                        ledger.fail_job(&key, &error, now)?;
+                    }
+                    BackupUploadOutcome::Uncertain { error } => {
+                        ledger.hold_uncertain_job(&key, &error, now)?
+                    }
                 }
             }
         }
@@ -874,6 +902,11 @@ impl Worker {
             let op = ops::mkdir_with_id(id.clone(), parent.clone(), name);
             let header = wire::format(&op);
             let msg_id = cancellable_result(ctx.send_op(&header), &ctx.token, true).await?;
+            if msg_id <= 0 {
+                return Err(BackupFailure::uncertain(
+                    "folder operation send outcome unknown",
+                ));
+            }
             ctx.op_applied(header, msg_id);
             parent = id;
         }
@@ -1047,15 +1080,22 @@ impl Worker {
                 }
             };
             let caption = wire::format(&ops::file_part(upload_uuid.clone(), index, size));
-            if let Err(e) = cancellable_result(
+            let part_msg_id = match cancellable_result(
                 ctx.remote.send_doc_op(ctx.peer, uploaded, &caption),
                 &ctx.token,
                 true,
             )
             .await
             {
+                Ok(id) => id,
+                Err(e) => {
+                    cleanup(&ct_path);
+                    return Err(e);
+                }
+            };
+            if part_msg_id <= 0 {
                 cleanup(&ct_path);
-                return Err(e);
+                return Err(BackupFailure::uncertain("part send outcome unknown"));
             }
             send_started = true;
         }

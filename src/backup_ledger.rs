@@ -354,13 +354,6 @@ impl BackupLedger {
     /// retained: they remain both the dedup record and the historical proof
     /// that bytes reached the drive. Nothing in the cloud is touched.
     pub fn remove_source(&mut self, source_id: &str) -> Result<()> {
-        if self
-            .jobs
-            .values()
-            .any(|j| j.source_id == source_id && j.status == BackupJobStatus::Uploading)
-        {
-            bail!("backup source has an active upload");
-        }
         if !self.sources.contains_key(source_id) {
             return Ok(());
         }

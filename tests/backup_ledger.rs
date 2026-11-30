@@ -286,12 +286,18 @@ fn removing_source_keeps_completed_receipts_and_drops_unfinished() {
     ledger
         .enqueue_assets(
             "src",
-            &[asset("a.jpg", "10:1", 10), asset("b.jpg", "10:1", 10)],
+            &[
+                asset("a.jpg", "10:1", 10),
+                asset("b.jpg", "10:1", 10),
+                asset("c.jpg", "10:1", 10),
+            ],
             1,
         )
         .unwrap();
     let job = ledger.claim_next(2).unwrap().unwrap();
     ledger.complete_job(&job.key, 100, 3).unwrap();
+    let uploading = ledger.claim_next(3).unwrap().unwrap();
+    assert_eq!(uploading.status, BackupJobStatus::Uploading);
     ledger.remove_source("src").unwrap();
     assert!(ledger.list_sources().is_empty());
     assert_eq!(ledger.jobs().len(), 1);
