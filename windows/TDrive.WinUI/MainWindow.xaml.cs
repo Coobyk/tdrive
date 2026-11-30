@@ -264,6 +264,7 @@ public sealed partial class MainWindow : Window
                     _clipboard = null;
                     PasteToolbarBtn.IsEnabled = false;
                     _thumbRequested.Clear();
+                    _playbackPositionRequested.Clear();
                     TitleSubtitle.Text = $"· {info.Title}";
                     if (_config is not null && _config.LastChannelId != info.Id)
                     {
@@ -364,6 +365,10 @@ public sealed partial class MainWindow : Window
                     }
                     catch { }
                 }
+                break;
+
+            case "PlaybackPosition":
+                HandlePlaybackPositionEvent(root);
                 break;
 
             case "DavUrl":
@@ -549,6 +554,11 @@ public sealed partial class MainWindow : Window
         var files = filesQuery.Select(f =>
         {
             var vm = CreateFileViewModel(f, globalSearch ? GetFolderPath(f.Parent) : string.Empty);
+            if (f.IsVideo)
+            {
+                vm.PlaybackPosition = CachedPlaybackPosition(f.Id);
+                RequestPlaybackPositionIfNeeded(f.Id);
+            }
             if (_thumbPaths.TryGetValue(f.Id, out var path) && File.Exists(path))
             {
                 vm.Thumbnail = new BitmapImage(new Uri(path));
