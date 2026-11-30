@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     private string _vaultHint = string.Empty;
     private string? _davUrl;
     private string? _pendingCopyText;
+    private Action? _pendingInfoAction;
     private ReleaseUpdateInfo? _pendingUpdate;
 
     public MainWindow()
@@ -166,13 +167,21 @@ public sealed partial class MainWindow : Window
         AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ShowInfo(string title, string message, InfoBarSeverity severity, string? copyText = null)
+    private void ShowInfo(
+        string title,
+        string message,
+        InfoBarSeverity severity,
+        string? copyText = null,
+        string? actionLabel = null,
+        Action? action = null)
     {
         StatusInfoBar.Title = title;
         StatusInfoBar.Message = message;
         StatusInfoBar.Severity = severity;
         _pendingCopyText = copyText;
-        InfoBarActionBtn.Visibility = copyText is not null ? Visibility.Visible : Visibility.Collapsed;
+        _pendingInfoAction = action;
+        InfoBarActionBtn.Content = actionLabel ?? "Copy";
+        InfoBarActionBtn.Visibility = action is not null || copyText is not null ? Visibility.Visible : Visibility.Collapsed;
         StatusInfoBar.IsOpen = true;
     }
 
@@ -288,6 +297,18 @@ public sealed partial class MainWindow : Window
                 ApplyTransfer(root);
                 break;
 
+            case "ImportPlan":
+                ApplyImportPlan(root);
+                break;
+
+            case "ImportProgress":
+                ApplyImportProgress(root);
+                break;
+
+            case "ImportFinished":
+                ApplyImportFinished(root);
+                break;
+
             case "VaultState":
                 _vaultConfigured = root.GetProperty("configured").GetBoolean();
                 _vaultUnlocked = root.GetProperty("unlocked").GetBoolean();
@@ -368,6 +389,10 @@ public sealed partial class MainWindow : Window
 
             case "DavUrl":
                 _davUrl = root.GetProperty("url").GetString();
+                break;
+
+            case "MountState":
+                ApplyMountState(root);
                 break;
 
             case "OptimizePlan":
@@ -479,6 +504,7 @@ public sealed partial class MainWindow : Window
         {
             _ = FadeCompletedTransferAsync(id);
         }
+        TrackImportTransfer(id, label);
         UpdateTransfersHeader();
     }
 
@@ -728,6 +754,14 @@ public sealed partial class MainWindow : Window
 
     private void InfoBarActionBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_pendingInfoAction is not null)
+        {
+            var action = _pendingInfoAction;
+            _pendingInfoAction = null;
+            InfoBarActionBtn.Visibility = Visibility.Collapsed;
+            action();
+            return;
+        }
         if (string.IsNullOrEmpty(_pendingCopyText)) return;
         var dp = new DataPackage();
         dp.SetText(_pendingCopyText);

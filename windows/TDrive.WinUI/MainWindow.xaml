@@ -179,8 +179,16 @@
                                 <SolidColorBrush x:Key="CommandBarBackgroundOpen" Color="Transparent" />
                                 <SolidColorBrush x:Key="CommandBarBorderBrushOpen" Color="Transparent" />
                             </CommandBar.Resources>
-                            <AppBarButton Icon="Upload" Label="Upload files" Click="UploadFiles_Click" />
-                            <AppBarButton Icon="Folder" Label="Upload folder" Click="UploadFolder_Click" />
+                            <AppBarButton Icon="Upload" Label="Upload">
+                                <AppBarButton.Flyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Upload files..." Click="UploadFiles_Click" />
+                                        <MenuFlyoutItem Text="Upload folder..." Click="UploadFolder_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="Import archive..." Click="ImportArchive_Click" />
+                                    </MenuFlyout>
+                                </AppBarButton.Flyout>
+                            </AppBarButton>
                             <AppBarButton Icon="NewFolder" Label="New folder" Click="NewFolder_Click" />
                             <AppBarButton x:Name="PasteToolbarBtn" Icon="Paste" Label="Paste" Click="PasteToolbar_Click" IsEnabled="False" />
                             <AppBarButton Icon="Sync" Label="Refresh" Click="Sync_Click" />
@@ -197,20 +205,31 @@
                             </AppBarButton>
                             <AppBarButton x:Name="SortDirectionBtn" Icon="Sort" Label="Ascending" Click="ToggleSortDirection_Click" />
                             <CommandBar.SecondaryCommands>
+                                <AppBarButton x:Name="MountDriveActionBtn" Icon="MapDrive" Label="Mount drive" Click="MountDrive_Click" />
                                 <AppBarButton x:Name="VaultActionBtn" Icon="ProtectedDocument" Label="Vault / Encryption" Click="VaultAction_Click" />
                                 <AppBarButton Icon="Repair" Label="Optimize drive" Click="OptimizeDrive_Click" />
                                 <AppBarButton Icon="Play" Label="Resume pending uploads" Click="ResumeUploads_Click" />
                             </CommandBar.SecondaryCommands>
                         </CommandBar>
 
-                        <AutoSuggestBox
-                            x:Name="SearchBox"
-                            Grid.Column="1"
-                            Width="260"
-                            PlaceholderText="Search whole drive..."
-                            QueryIcon="Find"
-                            VerticalAlignment="Center"
-                            TextChanged="SearchBox_TextChanged" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Border x:Name="MountStatusChip" Padding="8,4" CornerRadius="6" Visibility="Collapsed"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8CE;" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                    <TextBlock x:Name="MountStatusText" FontSize="12" VerticalAlignment="Center" />
+                                    <Button Content="Unmount" Padding="7,2" FontSize="11" Click="UnmountDrive_Click" />
+                                </StackPanel>
+                            </Border>
+                            <AutoSuggestBox
+                                x:Name="SearchBox"
+                                Width="260"
+                                PlaceholderText="Search whole drive..."
+                                QueryIcon="Find"
+                                VerticalAlignment="Center"
+                                TextChanged="SearchBox_TextChanged" />
+                        </StackPanel>
                     </Grid>
 
                     <!-- Breadcrumb + favorite chips + Stats -->
@@ -573,6 +592,7 @@
                                             <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
                                         </Grid>
                                         <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
+                                        <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" Visibility="{x:Bind DetailVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                     <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseTransfer_Click" />
                                     <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeTransfer_Click" />

@@ -242,6 +242,10 @@ public sealed class NativeCore : IDisposable
         Dispatch(new { cmd = "UploadItems", items = items.ToArray(), parent, wrap });
     public void UploadArchive(IEnumerable<string> items, string name, string parent, string? password = null) =>
         Dispatch(new { cmd = "UploadArchive", items = items.ToArray(), name, parent, password });
+    public void PlanImport(string id, IEnumerable<string> paths, string parent, bool extractArchives) =>
+        Dispatch(new { cmd = "PlanImport", id, paths = paths.ToArray(), parent, extract_archives = extractArchives });
+    public void ImportArchive(string path, string parent, string mode, string folderPolicy, string filePolicy) =>
+        Dispatch(new { cmd = "ImportArchive", path, parent, mode, folder_policy = folderPolicy, file_policy = filePolicy });
     public void Download(string fileId, string dest) =>
         Dispatch(new { cmd = "Download", file_id = fileId, dest });
     public void Mkdir(string parent, string name) => Dispatch(new { cmd = "Mkdir", parent, name });

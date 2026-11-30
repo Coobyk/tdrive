@@ -436,6 +436,7 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
 public sealed class TransferViewModel : INotifyPropertyChanged
 {
     private string _label = string.Empty;
+    private string _detailText = string.Empty;
     private long _sent;
     private long _total;
     private string _state = "active";
@@ -447,6 +448,19 @@ public sealed class TransferViewModel : INotifyPropertyChanged
         get => _label;
         set { _label = value; OnPropertyChanged(); }
     }
+
+    public string DetailText
+    {
+        get => _detailText;
+        set
+        {
+            _detailText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DetailVisibility));
+        }
+    }
+
+    public Visibility DetailVisibility => string.IsNullOrWhiteSpace(DetailText) ? Visibility.Collapsed : Visibility.Visible;
 
     public long Sent
     {
