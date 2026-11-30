@@ -609,7 +609,7 @@
                     <Button x:Name="ViewerZoomLabel" Content="100%" Width="58" Click="ViewerZoomReset_Click" ToolTipService.ToolTip="Reset zoom" />
                     <Button x:Name="ViewerZoomInBtn" Content="+" Width="34" Click="ViewerZoomIn_Click" ToolTipService.ToolTip="Zoom in" />
                     <Button x:Name="ViewerDownloadBtn" Content="Download" Click="ViewerDownload_Click" />
-                    <Button x:Name="ViewerStreamBtn" Content="Play externally" Click="ViewerStream_Click" />
+                    <Button x:Name="ViewerStreamBtn" Content="Open externally" Click="ViewerStream_Click" />
                     <Button x:Name="ViewerDetailsBtn" Content="Details" Click="ViewerDetails_Click" />
                     <Button Content="✕" Width="36" Click="ViewerClose_Click" ToolTipService.ToolTip="Close (Esc)" />
                 </StackPanel>
@@ -628,6 +628,41 @@
                             </TransformGroup>
                         </Image.RenderTransform>
                     </Image>
+
+                    <Grid x:Name="PdfViewerPanel" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <ScrollViewer
+                            x:Name="PdfScrollViewer"
+                            Grid.Row="0"
+                            HorizontalScrollMode="Enabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto"
+                            ZoomMode="Disabled">
+                            <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Image x:Name="PdfPageImage" Margin="18" Stretch="Uniform" />
+                            </Grid>
+                        </ScrollViewer>
+                        <ProgressRing x:Name="PdfLoadingRing" Grid.Row="0" Width="36" Height="36" IsActive="False" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border
+                            Grid.Row="1"
+                            Margin="0,0,0,12"
+                            Padding="6"
+                            CornerRadius="8"
+                            Background="#CC222222"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="PdfPrevPageBtn" Content="‹ Page" Click="PdfPrevPage_Click" />
+                                <TextBlock x:Name="PdfPageStatusText" Text="Page – / –" MinWidth="92" TextAlignment="Center" VerticalAlignment="Center" />
+                                <Button x:Name="PdfNextPageBtn" Content="Page ›" Click="PdfNextPage_Click" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
                     <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                         <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
                         <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />

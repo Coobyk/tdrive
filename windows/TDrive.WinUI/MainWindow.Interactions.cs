@@ -257,13 +257,9 @@ public sealed partial class MainWindow
         {
             NavigateToFolder(item.Id);
         }
-        else if (item.IsImage || item.HasPreview || item.IsVideo)
-        {
-            OpenViewer(item.Id);
-        }
         else
         {
-            _ = DownloadEntryAsync(item);
+            OpenViewer(item.Id);
         }
     }
 
@@ -526,7 +522,7 @@ public sealed partial class MainWindow
         {
             AddMenuItem(menu, "Download...", () => _ = DownloadEntryAsync(primary));
             AddMenuItem(menu, "View", () => OpenViewer(primary.Id));
-            AddMenuItem(menu, "Stream externally", () => _core.Stream(primary.Id));
+            AddMenuItem(menu, "Stream externally", () => RequestExternalStream(primary.Id));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
 

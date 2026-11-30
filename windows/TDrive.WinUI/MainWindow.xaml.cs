@@ -355,14 +355,10 @@ public sealed partial class MainWindow : Window
 
             case "StreamUrl":
                 var streamUrl = root.GetProperty("url").GetString() ?? "";
+                var streamMimeType = root.TryGetProperty("mime_type", out var mimeProp) ? mimeProp.GetString() ?? "" : "";
                 if (!string.IsNullOrEmpty(streamUrl))
                 {
-                    ShowInfo("Stream ready", streamUrl, InfoBarSeverity.Success, copyText: streamUrl);
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo(streamUrl) { UseShellExecute = true });
-                    }
-                    catch { }
+                    HandleStreamUrlEvent(streamUrl, streamMimeType);
                 }
                 break;
 

@@ -30,39 +30,69 @@ public sealed partial class MainWindow
     {
         if (!_filesById.TryGetValue(fileId, out var file) || file.Tombstoned) return;
         _viewerFileId = fileId;
-        _viewerKind = file.IsImage ? ViewerKind.Image : file.IsVideo ? ViewerKind.Video : ViewerKind.Other;
+        _viewerKind = ResolveViewerKind(file);
         _viewerZoom = 1.0;
         ResetViewerTransform();
+        BeginViewerLoad();
         ViewerOverlay.Visibility = Visibility.Visible;
-        ViewerImage.Source = null;
-        ViewerImage.Visibility = Visibility.Collapsed;
-        ViewerMessagePanel.Visibility = Visibility.Visible;
-        ViewerLoadingRing.Visibility = _viewerKind == ViewerKind.Other && !file.HasPreview ? Visibility.Collapsed : Visibility.Visible;
-        ViewerLoadingRing.IsActive = ViewerLoadingRing.Visibility == Visibility.Visible;
-        ViewerMessageIcon.Visibility = _viewerKind == ViewerKind.Other ? Visibility.Visible : Visibility.Collapsed;
-        ViewerMessageText.Text = _viewerKind switch
-        {
-            ViewerKind.Image => "Loading image preview...",
-            ViewerKind.Video => "Loading video preview frame...",
-            _ => "No inline preview is available for this file type. Use Download or Details below."
-        };
+        ResetViewerContentForOpen();
         UpdateViewerChrome();
 
-        if (_viewerKind != ViewerKind.Other || file.HasPreview)
+        var useStoredPreview = _viewerKind is ViewerKind.Image or ViewerKind.Video ||
+            (_viewerKind == ViewerKind.Other && file.HasPreview);
+        if (useStoredPreview)
         {
+            ShowViewerMessage(_viewerKind switch
+            {
+                ViewerKind.Image => "Loading image preview...",
+                ViewerKind.Video => "Loading video preview frame...",
+                _ => "Loading file preview..."
+            }, loading: true);
             _core.FetchPreview(fileId);
+            return;
         }
+
+        if (IsStreamedDocumentKind(_viewerKind))
+        {
+            if (!TryValidateInlineViewerSize(file, _viewerKind)) return;
+            ShowViewerMessage(_viewerKind switch
+            {
+                ViewerKind.Pdf => "Preparing PDF stream...",
+                ViewerKind.Audio => "Preparing audio stream...",
+                ViewerKind.Markdown => "Preparing Markdown preview...",
+                _ => "Preparing text preview..."
+            }, loading: true);
+            RequestInlineStream(fileId);
+            return;
+        }
+
+        ShowViewerMessage("Inspecting file type...", loading: true);
+        RequestInlineStream(fileId);
     }
 
     private void UpdateViewerChrome()
     {
         if (_viewerFileId is null || !_filesById.TryGetValue(_viewerFileId, out var file)) return;
         ViewerTitleText.Text = file.Name;
-        ViewerSubtitleText.Text = $"{GetFolderPath(file.Parent)} · {UnadoptedDto.FormatBytes(file.LogicalSize)} · zoom {_viewerZoom:0.##}×";
+        var kindLabel = _viewerKind switch
+        {
+            ViewerKind.Image => "Image",
+            ViewerKind.Video => "Video",
+            ViewerKind.Pdf => "PDF",
+            ViewerKind.Text => "Text",
+            ViewerKind.Markdown => "Markdown",
+            ViewerKind.Audio => "Audio",
+            _ => "File"
+        };
+        var zoomText = _viewerKind is ViewerKind.Image or ViewerKind.Pdf ? $" · zoom {_viewerZoom:0.##}×" : string.Empty;
+        ViewerSubtitleText.Text = $"{GetFolderPath(file.Parent)} · {kindLabel} · {UnadoptedDto.FormatBytes(file.LogicalSize)}{zoomText}";
         ViewerZoomLabel.Content = $"{_viewerZoom * 100:0}%";
-        ViewerStreamBtn.Visibility = _viewerKind == ViewerKind.Video ? Visibility.Visible : Visibility.Collapsed;
-        var imageControls = _viewerKind == ViewerKind.Image ? Visibility.Visible : Visibility.Collapsed;
-        ViewerZoomLabel.Visibility = imageControls;
+        ViewerStreamBtn.Content = _viewerKind is ViewerKind.Video or ViewerKind.Audio ? "Play externally" : "Open externally";
+        ViewerStreamBtn.Visibility = Visibility.Visible;
+        var zoomControls = _viewerKind is ViewerKind.Image or ViewerKind.Pdf ? Visibility.Visible : Visibility.Collapsed;
+        ViewerZoomOutBtn.Visibility = zoomControls;
+        ViewerZoomLabel.Visibility = zoomControls;
+        ViewerZoomInBtn.Visibility = zoomControls;
         var siblings = ViewableSiblings();
         ViewerPrevBtn.IsEnabled = siblings.Count > 1;
         ViewerNextBtn.IsEnabled = siblings.Count > 1;
@@ -72,7 +102,7 @@ public sealed partial class MainWindow
     {
         if (_viewerFileId is null || !_filesById.TryGetValue(_viewerFileId, out var current)) return [];
         return _filesById.Values
-            .Where(f => !f.Tombstoned && f.Parent == current.Parent && (f.IsImage || f.IsVideo || f.HasPreview))
+            .Where(f => !f.Tombstoned && f.Parent == current.Parent && CanOpenInViewer(f))
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -82,6 +112,7 @@ public sealed partial class MainWindow
         if (_viewerFileId != fileId || !File.Exists(path)) return;
         try
         {
+            HideStreamedViewerPanels();
             ViewerImage.Source = new BitmapImage(new Uri(path));
             ViewerImage.Visibility = Visibility.Visible;
             ViewerMessagePanel.Visibility = Visibility.Collapsed;
@@ -96,19 +127,25 @@ public sealed partial class MainWindow
     private void HandleViewerPreviewFailed(string fileId)
     {
         if (_viewerFileId != fileId) return;
-        ViewerLoadingRing.IsActive = false;
-        ViewerLoadingRing.Visibility = Visibility.Collapsed;
-        ViewerMessageIcon.Visibility = Visibility.Visible;
-        ViewerMessagePanel.Visibility = Visibility.Visible;
-        ViewerMessageText.Text = _viewerKind == ViewerKind.Video
+        if (_viewerKind == ViewerKind.Other)
+        {
+            ShowViewerMessage("Inspecting file type...", loading: true);
+            RequestInlineStream(fileId);
+            return;
+        }
+        ShowViewerMessage(_viewerKind == ViewerKind.Video
             ? "Could not load a preview frame. You can still play this video in an external player."
-            : "Could not load an inline preview. You can download the file or inspect its details instead.";
+            : "Could not load an inline preview. You can download the file or inspect its details instead.", loading: false);
     }
 
     private void CloseViewer()
     {
+        CancelViewerLoad();
         ViewerOverlay.Visibility = Visibility.Collapsed;
+        ResetPdfViewer();
+        HideStreamedViewerPanels();
         ViewerImage.Source = null;
+        ViewerImage.Visibility = Visibility.Collapsed;
         _viewerFileId = null;
         _viewerPanning = false;
     }
@@ -124,14 +161,21 @@ public sealed partial class MainWindow
     private void SetViewerZoom(double zoom)
     {
         _viewerZoom = Math.Clamp(zoom, 0.25, 8.0);
-        ViewerScaleTransform.ScaleX = _viewerZoom;
-        ViewerScaleTransform.ScaleY = _viewerZoom;
-        if (_viewerZoom == 1.0)
+        if (_viewerKind == ViewerKind.Image)
         {
-            ViewerTranslateTransform.X = 0;
-            ViewerTranslateTransform.Y = 0;
+            ViewerScaleTransform.ScaleX = _viewerZoom;
+            ViewerScaleTransform.ScaleY = _viewerZoom;
+            if (_viewerZoom == 1.0)
+            {
+                ViewerTranslateTransform.X = 0;
+                ViewerTranslateTransform.Y = 0;
+            }
         }
         UpdateViewerChrome();
+        if (_viewerKind == ViewerKind.Pdf && _viewerFileId is not null)
+        {
+            _ = RenderPdfPageAsync(_viewerLoadGeneration);
+        }
     }
 
     private bool TryHandleViewerKey(KeyRoutedEventArgs e)
@@ -192,7 +236,7 @@ public sealed partial class MainWindow
 
     private void ViewerStream_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewerFileId is not null) _core.Stream(_viewerFileId);
+        if (_viewerFileId is not null) RequestExternalStream(_viewerFileId);
     }
 
     private void ViewerDetails_Click(object sender, RoutedEventArgs e)

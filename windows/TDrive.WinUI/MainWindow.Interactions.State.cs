@@ -44,6 +44,10 @@ public sealed partial class MainWindow
     {
         Image,
         Video,
+        Pdf,
+        Text,
+        Markdown,
+        Audio,
         Other
     }
 
