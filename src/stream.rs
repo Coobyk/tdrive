@@ -5,6 +5,9 @@
 //! capability — and sessions stay open so players can issue many range
 //! requests.
 
+mod cache;
+mod transmux;
+
 use crate::http::{self, Range};
 use crate::remote::Remote;
 use anyhow::{Context, Result};
