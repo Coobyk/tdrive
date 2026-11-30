@@ -66,7 +66,11 @@ public sealed partial class MainWindow : Window
         UpdateSelectionActionBar();
 
         _core.EventReceived += OnCoreEvent;
-        Closed += (_, _) => _core.Dispose();
+        Closed += (_, _) =>
+        {
+            ShutdownVideoPlayer();
+            _core.Dispose();
+        };
 
         BootstrapCore();
         _ = CheckForUpdatesOnStartupAsync();
@@ -355,16 +359,7 @@ public sealed partial class MainWindow : Window
                 break;
 
             case "StreamUrl":
-                var streamUrl = root.GetProperty("url").GetString() ?? "";
-                if (!string.IsNullOrEmpty(streamUrl))
-                {
-                    ShowInfo("Stream ready", streamUrl, InfoBarSeverity.Success, copyText: streamUrl);
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo(streamUrl) { UseShellExecute = true });
-                    }
-                    catch { }
-                }
+                HandleStreamUrlEvent(root);
                 break;
 
             case "PlaybackPosition":
@@ -1399,17 +1394,24 @@ public sealed partial class MainWindow : Window
 
     private void AddAccount_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewerOverlay.Visibility == Visibility.Visible) CloseViewer();
         _currentChannel = null;
         _core.AddAccount();
         ShowOnboardingPanel(AuthPhonePanel);
     }
 
-    private void SignOut_Click(object sender, RoutedEventArgs e) => _core.SignOut();
+    private void SignOut_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewerOverlay.Visibility == Visibility.Visible) CloseViewer();
+        ShutdownVideoPlayer();
+        _core.SignOut();
+    }
 
     private void SwitchAccount_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string id })
         {
+            if (ViewerOverlay.Visibility == Visibility.Visible) CloseViewer();
             _currentChannel = null;
             ShowOnboardingPanel(ConnectingPanel, "Switching account...");
             _core.SwitchAccount(id);

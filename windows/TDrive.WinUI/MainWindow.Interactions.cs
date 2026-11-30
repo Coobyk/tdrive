@@ -526,7 +526,7 @@ public sealed partial class MainWindow
         {
             AddMenuItem(menu, "Download...", () => _ = DownloadEntryAsync(primary));
             AddMenuItem(menu, "View", () => OpenViewer(primary.Id));
-            AddMenuItem(menu, "Stream externally", () => _core.Stream(primary.Id));
+            AddMenuItem(menu, "Stream externally", () => QueueStreamRequest(primary.Id, StreamRequestPurpose.ExternalHandoff));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
 
