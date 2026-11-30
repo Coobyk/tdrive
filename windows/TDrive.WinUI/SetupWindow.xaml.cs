@@ -257,7 +257,13 @@ public sealed partial class SetupWindow : Window
         await Task.Run(() =>
         {
             ReportProgress(5, "Preparing installation directory...");
-            Directory.CreateDirectory(_installDir);
+            var installParent = Directory.GetParent(_installDir)?.FullName;
+            if (!string.IsNullOrEmpty(installParent)) Directory.CreateDirectory(installParent);
+            var stagingDir = _installDir.TrimEnd('\\', '/') + ".installing";
+            var replacedDir = _installDir.TrimEnd('\\', '/') + ".replaced";
+            if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);
+            if (Directory.Exists(replacedDir)) Directory.Delete(replacedDir, recursive: true);
+            Directory.CreateDirectory(stagingDir);
 
             var files = Directory.GetFiles(_sourceDir, "*", SearchOption.AllDirectories);
             long totalBytes = 0;
@@ -265,7 +271,7 @@ public sealed partial class SetupWindow : Window
             {
                 var src = files[i];
                 var rel = Path.GetRelativePath(_sourceDir, src);
-                var dst = Path.Combine(_installDir, rel);
+                var dst = Path.Combine(stagingDir, rel);
                 var dstDir = Path.GetDirectoryName(dst);
                 if (!string.IsNullOrEmpty(dstDir)) Directory.CreateDirectory(dstDir);
                 File.Copy(src, dst, overwrite: true);
@@ -278,10 +284,30 @@ public sealed partial class SetupWindow : Window
                 }
             }
 
-            ReportProgress(88, "Saving metadata...");
+            ReportProgress(86, "Saving metadata...");
             File.WriteAllText(
-                Path.Combine(_installDir, "setup-manifest.json"),
+                Path.Combine(stagingDir, "setup-manifest.json"),
                 JsonSerializer.Serialize(_manifest, new JsonSerializerOptions { WriteIndented = true }));
+
+            ReportProgress(89, "Finalizing installation atomically...");
+            var hadExistingInstall = Directory.Exists(_installDir);
+            if (hadExistingInstall)
+            {
+                Directory.Move(_installDir, replacedDir);
+            }
+            try
+            {
+                Directory.Move(stagingDir, _installDir);
+            }
+            catch
+            {
+                if (hadExistingInstall && Directory.Exists(replacedDir) && !Directory.Exists(_installDir))
+                {
+                    Directory.Move(replacedDir, _installDir);
+                }
+                throw;
+            }
+            if (Directory.Exists(replacedDir)) Directory.Delete(replacedDir, recursive: true);
 
             ReportProgress(92, "Creating Start Menu and Desktop shortcuts...");
             var entryExe = Path.Combine(_installDir, _manifest.EntryExe);

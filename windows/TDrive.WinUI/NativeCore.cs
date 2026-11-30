@@ -27,6 +27,24 @@ public sealed class NativeCore : IDisposable
     private static extern IntPtr tdrive_core_poll(int timeoutMs);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr tdrive_core_update_verify_manifest(byte[] manifestJsonUtf8, byte[] currentVersionUtf8, byte[] preferredKindsJsonUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr tdrive_core_update_verify_artifact(byte[] pathUtf8, byte[] expectedSha256Utf8, ulong expectedSize);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr tdrive_core_update_begin_rollback(byte[] installDirUtf8, byte[] currentVersionUtf8, byte[] newVersionUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr tdrive_core_update_startup_handshake(byte[] currentVersionUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr tdrive_core_update_mark_success(byte[] currentVersionUtf8);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr tdrive_core_update_launch_rollback(uint pid);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern void tdrive_core_shutdown();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -63,6 +81,72 @@ public sealed class NativeCore : IDisposable
     {
         var ptr = tdrive_core_version();
         return ptr == IntPtr.Zero ? "unknown" : (Marshal.PtrToStringUTF8(ptr) ?? "unknown");
+    }
+
+    private static (bool Ok, string? Error, string? Json) ParseResponseWithJson(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return (false, "empty response from tdrive_core", null);
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            var ok = doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean();
+            var err = doc.RootElement.TryGetProperty("err", out var errProp) ? errProp.GetString() : null;
+            return (ok, err, ok ? raw : null);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"invalid response from tdrive_core: {ex.Message}", null);
+        }
+    }
+
+    public static (bool Ok, string? Error, string? Json) UpdateVerifyManifest(
+        string manifestJson,
+        string currentVersion,
+        IEnumerable<string> preferredKinds)
+    {
+        var kindsJson = JsonSerializer.Serialize(preferredKinds.ToArray());
+        var raw = TakeOwnedString(tdrive_core_update_verify_manifest(
+            ToUtf8NullTerminated(manifestJson),
+            ToUtf8NullTerminated(currentVersion),
+            ToUtf8NullTerminated(kindsJson)));
+        return ParseResponseWithJson(raw);
+    }
+
+    public static (bool Ok, string? Error) UpdateVerifyArtifact(string path, string expectedSha256, long expectedSize)
+    {
+        if (expectedSize < 0) return (false, "negative expected artifact size");
+        var raw = TakeOwnedString(tdrive_core_update_verify_artifact(
+            ToUtf8NullTerminated(path),
+            ToUtf8NullTerminated(expectedSha256),
+            (ulong)expectedSize));
+        return ParseStatus(raw);
+    }
+
+    public static (bool Ok, string? Error) UpdateBeginRollback(string installDir, string currentVersion, string newVersion)
+    {
+        var raw = TakeOwnedString(tdrive_core_update_begin_rollback(
+            ToUtf8NullTerminated(installDir),
+            ToUtf8NullTerminated(currentVersion),
+            ToUtf8NullTerminated(newVersion)));
+        return ParseStatus(raw);
+    }
+
+    public static (bool Ok, string? Error, string? Json) UpdateStartupHandshake(string currentVersion)
+    {
+        var raw = TakeOwnedString(tdrive_core_update_startup_handshake(ToUtf8NullTerminated(currentVersion)));
+        return ParseResponseWithJson(raw);
+    }
+
+    public static (bool Ok, string? Error) UpdateMarkSuccess(string currentVersion)
+    {
+        var raw = TakeOwnedString(tdrive_core_update_mark_success(ToUtf8NullTerminated(currentVersion)));
+        return ParseStatus(raw);
+    }
+
+    public static (bool Ok, string? Error) UpdateLaunchRollback(int pid)
+    {
+        var raw = TakeOwnedString(tdrive_core_update_launch_rollback(unchecked((uint)pid)));
+        return ParseStatus(raw);
     }
 
     public static (AppConfigDto? Config, string? Error) LoadConfig()

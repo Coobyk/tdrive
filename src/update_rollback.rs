@@ -359,12 +359,14 @@ pub fn evaluate_startup_at(
 
 /// Writes the first-run marker and completes the pending handshake. The backup is
 /// removed only after the marker and state have both been persisted.
-pub fn mark_startup_success(update_root: &Path) -> Result<bool> {
+pub fn mark_startup_success(update_root: &Path, current_version: &str) -> Result<bool> {
     let now = now_unix();
     let Some(mut state) = load_state(update_root)? else {
         return Ok(false);
     };
-    if state.status != RollbackStatus::Pending {
+    if state.status != RollbackStatus::Pending
+        || current_version.trim_start_matches('v') != state.new_version
+    {
         return Ok(false);
     }
     let marker = serde_json::json!({
@@ -534,7 +536,7 @@ mod tests {
         let first = evaluate_startup_at(&root, "0.4.0", 110).unwrap();
         assert_eq!(first.action, StartupAction::BeginAttempt);
         assert_eq!(first.attempt, 1);
-        assert!(mark_startup_success(&root).unwrap());
+        assert!(mark_startup_success(&root, "0.4.0").unwrap());
         let second = evaluate_startup_at(&root, "0.4.0", 120).unwrap();
         assert_eq!(second.action, StartupAction::NoPendingUpdate);
         assert!(!state.previous_dir.exists());
