@@ -63,8 +63,10 @@ public sealed partial class MainWindow : Window
         TransfersListView.ItemsSource = _transfers;
         ActivityListView.ItemsSource = _activityEntries;
         FavoriteChips.ItemsSource = _favoriteChipItems;
+        InitializeGallery();
         LoadFolderStyles();
         LoadActivityEntries();
+        LoadThemePreference();
         UpdateSortChrome();
         UpdateSelectionActionBar();
 
@@ -167,6 +169,7 @@ public sealed partial class MainWindow : Window
     private void SwitchPage(string tag)
     {
         DrivePage.Visibility = tag == "drive" ? Visibility.Visible : Visibility.Collapsed;
+        MediaGalleryPage.Visibility = tag == "media" ? Visibility.Visible : Visibility.Collapsed;
         DrivesPage.Visibility = tag == "drives" ? Visibility.Visible : Visibility.Collapsed;
         TrashPage.Visibility = tag == "trash" ? Visibility.Visible : Visibility.Collapsed;
         UnadoptedPage.Visibility = tag == "unadopted" ? Visibility.Visible : Visibility.Collapsed;
@@ -282,6 +285,7 @@ public sealed partial class MainWindow : Window
                     PasteToolbarBtn.IsEnabled = false;
                     _thumbRequested.Clear();
                     _playbackPositionRequested.Clear();
+                    ResetGallery();
                     TitleSubtitle.Text = $"· {info.Title}";
                     if (_config is not null && _config.LastChannelId != info.Id)
                     {
@@ -376,6 +380,10 @@ public sealed partial class MainWindow : Window
                 HandleShareActionResultEvent(root);
                 break;
 
+            case "GalleryPage":
+                HandleGalleryPageEvent(root);
+                break;
+
             case "ThumbnailFailed":
                 // Failed thumbnails stay absent; the id remains in _thumbRequested
                 // so a deterministic failure is not re-requested every rebuild.
@@ -392,6 +400,7 @@ public sealed partial class MainWindow : Window
                     {
                         vm.Thumbnail = new BitmapImage(new Uri(tpath));
                     }
+                    HandleGalleryThumbnailReady(tid, tpath);
                 }
                 break;
 
@@ -441,6 +450,7 @@ public sealed partial class MainWindow : Window
                     _activeAccountId = activeId;
                     LoadFolderStyles();
                     LoadActivityEntries();
+                    LoadThemePreference();
                     RebuildVisibleEntries();
                 }
                 if (root.TryGetProperty("accounts", out var accArr))
@@ -505,6 +515,7 @@ public sealed partial class MainWindow : Window
         }
 
         RebuildVisibleEntries();
+        HandleGalleryNamespaceUpdated();
     }
 
     private void ApplyTransfer(JsonElement root)
@@ -775,6 +786,10 @@ public sealed partial class MainWindow : Window
                 EnsureBackupUi();
                 _core.BackupStatus();
                 SwitchPage("backup");
+                break;
+            case "media":
+                SwitchPage("media");
+                EnsureGalleryLoaded();
                 break;
             case "accounts":
                 _core.ListAccounts();
@@ -1107,6 +1122,19 @@ public sealed partial class MainWindow : Window
         var stack = new StackPanel { Spacing = 12 };
         stack.Children.Add(limitBox);
         stack.Children.Add(autoUpdateToggle);
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Theme palette",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Selecting a palette previews it immediately. Save keeps it for this account on this machine.",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        });
+        stack.Children.Add(BuildThemePalettePicker());
         stack.Children.Add(updateStatusText);
         stack.Children.Add(checkBtn);
         if (!string.IsNullOrEmpty(_davUrl))
@@ -1138,7 +1166,12 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog
         {
             Title = "Settings",
-            Content = stack,
+            Content = new ScrollViewer
+            {
+                Content = stack,
+                MaxHeight = 620,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            },
             PrimaryButtonText = "Save",
             CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Primary,
@@ -1177,13 +1210,21 @@ public sealed partial class MainWindow : Window
         };
 
         var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Primary && _config is not null)
+        if (result == ContentDialogResult.Primary)
         {
-            var n = Math.Clamp((int)Math.Round(limitBox.Value), 1, 16);
-            _config.UploadLimit = n;
-            _config.AutoCheckUpdates = autoUpdateToggle.IsOn;
-            NativeCore.SaveConfig(_config);
-            _core.SetUploadLimit(n);
+            SaveThemePreference();
+            if (_config is not null)
+            {
+                var n = Math.Clamp((int)Math.Round(limitBox.Value), 1, 16);
+                _config.UploadLimit = n;
+                _config.AutoCheckUpdates = autoUpdateToggle.IsOn;
+                NativeCore.SaveConfig(_config);
+                _core.SetUploadLimit(n);
+            }
+        }
+        else if (_activeThemePaletteId != _savedThemePaletteId)
+        {
+            ApplyThemePalette(_savedThemePaletteId);
         }
 
         if (foundInDialog is not null)

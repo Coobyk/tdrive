@@ -764,6 +764,9 @@ impl Root {
                 self.status = format!("streaming: {url}");
                 let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
             }
+            // The Linux diagnostic UI does not expose a media gallery;
+            // WinUI consumes paged gallery results through FFI.
+            Event::GalleryPage { .. } => {}
             Event::PlaybackPosition { .. } => {}
             Event::Error { context, message } => {
                 self.status = format!("{context}: {message}");
