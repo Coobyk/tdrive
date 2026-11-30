@@ -242,6 +242,15 @@ public sealed class NativeCore : IDisposable
         Dispatch(new { cmd = "UploadItems", items = items.ToArray(), parent, wrap });
     public void UploadArchive(IEnumerable<string> items, string name, string parent, string? password = null) =>
         Dispatch(new { cmd = "UploadArchive", items = items.ToArray(), name, parent, password });
+    public void PlanImport(string id, IEnumerable<string> paths, string parent, bool extractArchives) =>
+        Dispatch(new { cmd = "PlanImport", id, paths = paths.ToArray(), parent, extract_archives = extractArchives });
+    public void ImportArchive(string path, string parent, string mode, string folderPolicy, string filePolicy) =>
+        Dispatch(new { cmd = "ImportArchive", path, parent, mode, folder_policy = folderPolicy, file_policy = filePolicy });
+    public void PauseUploadBatch(string id) => Dispatch(new { cmd = "PauseUploadBatch", id });
+    public void ResumeUploadBatch(string id) => Dispatch(new { cmd = "ResumeUploadBatch", id });
+    public void CancelUploadBatch(string id) => Dispatch(new { cmd = "CancelUploadBatch", id });
+    public void RemoveUploadBatch(string id) => Dispatch(new { cmd = "RemoveUploadBatch", id });
+    public void RetryUploadBatch(string id) => Dispatch(new { cmd = "RetryUploadBatch", id });
     public void Download(string fileId, string dest) =>
         Dispatch(new { cmd = "Download", file_id = fileId, dest });
     public void Mkdir(string parent, string name) => Dispatch(new { cmd = "Mkdir", parent, name });
@@ -282,6 +291,16 @@ public sealed class NativeCore : IDisposable
         });
     public void Mount(string dir) => Dispatch(new { cmd = "Mount", dir });
     public void Unmount() => Dispatch(new { cmd = "Unmount" });
+    public void BackupAddSource(string path, string? name = null) =>
+        Dispatch(new { cmd = "BackupAddSource", path, name });
+    public void BackupRemoveSource(string sourceId) =>
+        Dispatch(new { cmd = "BackupRemoveSource", source_id = sourceId });
+    public void BackupConfigure(bool enabled, bool photos, bool videos, string destinationParent) =>
+        Dispatch(new { cmd = "BackupConfigure", enabled, photos, videos, destination_parent = destinationParent });
+    public void BackupPause() => Dispatch(new { cmd = "BackupPause" });
+    public void BackupResume() => Dispatch(new { cmd = "BackupResume" });
+    public void BackupRetry(string? key = null) => Dispatch(new { cmd = "BackupRetry", key });
+    public void BackupStatus() => Dispatch(new { cmd = "BackupStatus" });
     public void ListAccounts() => Dispatch(new { cmd = "ListAccounts" });
     public void SwitchAccount(string id) => Dispatch(new { cmd = "SwitchAccount", id });
     public void AddAccount() => Dispatch(new { cmd = "AddAccount" });

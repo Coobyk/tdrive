@@ -7,14 +7,19 @@ public sealed partial class MainWindow
 {
     private void UpdateTransfersHeader()
     {
-        var activeCount = _transfers.Count(t => t.State is "active" or "paused");
+        var activeCount = _transfers.Count(t => t.State is "active" or "paused")
+            + _uploadBatches.Count(b => b.State is "waiting" or "active" or "paused");
         var batchText = _expectedUploads > 0
             ? $" · {Math.Min(_uploadsDone, _expectedUploads)} of {_expectedUploads} upload(s)"
             : string.Empty;
+        var groupedText = _uploadBatches.Count > 0 ? $" · {_uploadBatches.Count} batch(es)" : string.Empty;
         TransfersHeaderText.Text = activeCount > 0
-            ? $"Transfers ({activeCount} active{batchText})"
-            : $"Transfers ({_transfers.Count}{batchText})";
-        TransfersExpander.Visibility = _transfers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ? $"Transfers ({activeCount} active{batchText}{groupedText})"
+            : $"Transfers ({_transfers.Count + _uploadBatches.Count}{batchText}{groupedText})";
+        TransfersExpander.Visibility = _transfers.Count + _uploadBatches.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UploadBatchesHeader.Visibility = _uploadBatches.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UploadBatchesListView.Visibility = _uploadBatches.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        IndividualTransfersHeader.Visibility = _uploadBatches.Count > 0 && _transfers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task FadeCompletedTransferAsync(string id)
@@ -35,6 +40,10 @@ public sealed partial class MainWindow
         {
             _core.PauseTransfer(transfer.Id);
         }
+        foreach (var batch in _uploadBatches.Where(b => b.State == "active").ToList())
+        {
+            _core.PauseUploadBatch(batch.Id);
+        }
     }
 
     private void ResumeAllTransfers_Click(object sender, RoutedEventArgs e)
@@ -42,6 +51,10 @@ public sealed partial class MainWindow
         foreach (var transfer in _transfers.Where(t => t.State == "paused").ToList())
         {
             _core.ResumeTransfer(transfer.Id);
+        }
+        foreach (var batch in _uploadBatches.Where(b => b.State == "paused").ToList())
+        {
+            _core.ResumeUploadBatch(batch.Id);
         }
     }
 

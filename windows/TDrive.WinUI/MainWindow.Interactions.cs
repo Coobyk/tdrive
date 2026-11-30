@@ -566,6 +566,7 @@ public sealed partial class MainWindow
         var menu = new MenuFlyout();
         AddMenuItem(menu, "Upload files...", () => _ = PickFilesForReviewAsync());
         AddMenuItem(menu, "Upload folder...", () => _ = PickFolderForReviewAsync());
+        AddMenuItem(menu, "Import archive...", () => _ = PickArchiveForImportAsync());
         AddMenuItem(menu, "New folder...", () => NewFolder_Click(this, new RoutedEventArgs()));
         if (_clipboard is not null)
         {

@@ -130,6 +130,11 @@
                         <FontIcon Glyph="&#xE896;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="Photo backup" Tag="backup">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE91B;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Accounts" Tag="accounts">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE77B;" />
@@ -179,8 +184,16 @@
                                 <SolidColorBrush x:Key="CommandBarBackgroundOpen" Color="Transparent" />
                                 <SolidColorBrush x:Key="CommandBarBorderBrushOpen" Color="Transparent" />
                             </CommandBar.Resources>
-                            <AppBarButton Icon="Upload" Label="Upload files" Click="UploadFiles_Click" />
-                            <AppBarButton Icon="Folder" Label="Upload folder" Click="UploadFolder_Click" />
+                            <AppBarButton Icon="Upload" Label="Upload">
+                                <AppBarButton.Flyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Upload files..." Click="UploadFiles_Click" />
+                                        <MenuFlyoutItem Text="Upload folder..." Click="UploadFolder_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="Import archive..." Click="ImportArchive_Click" />
+                                    </MenuFlyout>
+                                </AppBarButton.Flyout>
+                            </AppBarButton>
                             <AppBarButton Icon="NewFolder" Label="New folder" Click="NewFolder_Click" />
                             <AppBarButton x:Name="PasteToolbarBtn" Icon="Paste" Label="Paste" Click="PasteToolbar_Click" IsEnabled="False" />
                             <AppBarButton Icon="Sync" Label="Refresh" Click="Sync_Click" />
@@ -197,20 +210,31 @@
                             </AppBarButton>
                             <AppBarButton x:Name="SortDirectionBtn" Icon="Sort" Label="Ascending" Click="ToggleSortDirection_Click" />
                             <CommandBar.SecondaryCommands>
+                                <AppBarButton x:Name="MountDriveActionBtn" Icon="MapDrive" Label="Mount drive" Click="MountDrive_Click" />
                                 <AppBarButton x:Name="VaultActionBtn" Icon="ProtectedDocument" Label="Vault / Encryption" Click="VaultAction_Click" />
                                 <AppBarButton Icon="Repair" Label="Optimize drive" Click="OptimizeDrive_Click" />
                                 <AppBarButton Icon="Play" Label="Resume pending uploads" Click="ResumeUploads_Click" />
                             </CommandBar.SecondaryCommands>
                         </CommandBar>
 
-                        <AutoSuggestBox
-                            x:Name="SearchBox"
-                            Grid.Column="1"
-                            Width="260"
-                            PlaceholderText="Search whole drive..."
-                            QueryIcon="Find"
-                            VerticalAlignment="Center"
-                            TextChanged="SearchBox_TextChanged" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Border x:Name="MountStatusChip" Padding="8,4" CornerRadius="6" Visibility="Collapsed"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8CE;" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                    <TextBlock x:Name="MountStatusText" FontSize="12" VerticalAlignment="Center" />
+                                    <Button Content="Unmount" Padding="7,2" FontSize="11" Click="UnmountDrive_Click" />
+                                </StackPanel>
+                            </Border>
+                            <AutoSuggestBox
+                                x:Name="SearchBox"
+                                Width="260"
+                                PlaceholderText="Search whole drive..."
+                                QueryIcon="Find"
+                                VerticalAlignment="Center"
+                                TextChanged="SearchBox_TextChanged" />
+                        </StackPanel>
                     </Grid>
 
                     <!-- Breadcrumb + favorite chips + Stats -->
@@ -493,6 +517,152 @@
                     </ListView>
                 </Grid>
 
+                <!-- Page: Photo Backup -->
+                <Grid x:Name="BackupPage" Grid.Row="0" Padding="24,16" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Photo backup" Style="{StaticResource TitleTextBlockStyle}" />
+                            <TextBlock x:Name="BackupSubtitleText" Text="Encrypted photo and video backup into this drive." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Content="Add source" Style="{StaticResource AccentButtonStyle}" Click="BackupAddSource_Click" />
+                            <Button x:Name="BackupPauseBtn" Content="Pause" Click="BackupPause_Click" />
+                            <Button x:Name="BackupResumeBtn" Content="Resume" Click="BackupResume_Click" />
+                            <Button Content="Retry errors" Click="BackupRetryAll_Click" />
+                            <Button ToolTipService.ToolTip="Refresh backup status" Click="BackupRefresh_Click">
+                                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <InfoBar x:Name="BackupBlockedInfoBar" Grid.Row="1" IsOpen="False" Severity="Warning" Margin="0,0,0,12" IsClosable="False">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="BackupBlockedActionBtn" Content="Resolve" Click="BackupBlockedAction_Click" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="14" Padding="0,0,12,12">
+                            <Border Padding="14" CornerRadius="8"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnSpacing="18">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <ToggleSwitch x:Name="BackupEnabledToggle" Grid.Column="0" Header="Backup enabled" Toggled="BackupConfigToggle_Toggled" />
+                                        <ToggleSwitch x:Name="BackupPhotosToggle" Grid.Column="1" Header="Photos" Toggled="BackupConfigToggle_Toggled" />
+                                        <ToggleSwitch x:Name="BackupVideosToggle" Grid.Column="2" Header="Videos" Toggled="BackupConfigToggle_Toggled" />
+                                        <TextBlock x:Name="BackupStateText" Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    </Grid>
+                                    <TextBlock x:Name="BackupLayoutText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="BackupLastErrorText" FontSize="12" Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                                </StackPanel>
+                            </Border>
+
+                            <Grid ColumnSpacing="8" RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Grid.Column="0" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2"><TextBlock Text="Pending" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><TextBlock x:Name="BackupPendingCount" Text="0" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
+                                </Border>
+                                <Border Grid.Row="0" Grid.Column="1" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2"><TextBlock Text="Uploading" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><TextBlock x:Name="BackupUploadingCount" Text="0" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
+                                </Border>
+                                <Border Grid.Row="0" Grid.Column="2" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2"><TextBlock Text="Complete" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><TextBlock x:Name="BackupCompleteCount" Text="0" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
+                                </Border>
+                                <Border Grid.Row="1" Grid.Column="0" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2"><TextBlock Text="Errors" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><TextBlock x:Name="BackupErrorCount" Text="0" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
+                                </Border>
+                                <Border Grid.Row="1" Grid.Column="1" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2"><TextBlock Text="Paused" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><TextBlock x:Name="BackupPausedCount" Text="0" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
+                                </Border>
+                                <Border Grid.Row="1" Grid.Column="2" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2"><TextBlock Text="Missing" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><TextBlock x:Name="BackupMissingCount" Text="0" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Sources" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="Folders are watched continuously. Remove a source to stop future uploads from it." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <ListView x:Name="BackupSourcesList" MinHeight="80" MaxHeight="220" SelectionMode="None">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:BackupSourceDto">
+                                            <Border Padding="12,10" Margin="0,3" CornerRadius="7" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Grid ColumnSpacing="12">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Spacing="2">
+                                                        <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                        <TextBlock Text="{x:Bind Root}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{x:Bind ScanText}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind EnabledText}" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <Button Grid.Column="2" Content="Remove" Tag="{x:Bind Id}" VerticalAlignment="Center" Click="BackupRemoveSource_Click" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Current jobs" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="Active, paused, missing, and failed backup jobs appear here. Successful jobs are summarized in the counts above." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <ListView x:Name="BackupJobsList" MinHeight="100" MaxHeight="300" SelectionMode="None">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:BackupJobDto">
+                                            <Border Padding="12,10" Margin="0,3" CornerRadius="7" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Grid ColumnSpacing="12">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Spacing="2">
+                                                        <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{x:Bind Path}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{x:Bind DetailText}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                                        <TextBlock Text="{x:Bind StatusLabel}" FontSize="12" HorizontalAlignment="Right" />
+                                                        <TextBlock Text="{x:Bind SizeText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="2" Content="Retry" Tag="{x:Bind Key}" Visibility="{x:Bind RetryVisibility}" VerticalAlignment="Center" Click="BackupRetryJob_Click" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
                 <!-- Page: Accounts -->
                 <Grid x:Name="AccountsPage" Grid.Row="0" Padding="24,16" Visibility="Collapsed">
                     <Grid.RowDefinitions>
@@ -565,30 +735,82 @@
                             <Button Grid.Column="3" Content="Clear finished" Margin="4,0" Click="ClearFinishedTransfers_Click" />
                         </Grid>
                     </Expander.Header>
-                    <ListView x:Name="TransfersListView" MaxHeight="180" SelectionMode="None">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:TransferViewModel">
-                                <Grid Padding="4,6" ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Spacing="4">
-                                        <Grid>
-                                            <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
-                                        </Grid>
-                                        <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
-                                    </StackPanel>
-                                    <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseTransfer_Click" />
-                                    <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeTransfer_Click" />
-                                    <Button Grid.Column="3" Content="Cancel" Tag="{x:Bind Id}" Visibility="{x:Bind CanCancel, Mode=OneWay}" Click="CancelTransfer_Click" />
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="UploadBatchesHeader" Text="Upload batches" Visibility="Collapsed" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <ListView x:Name="UploadBatchesListView" MaxHeight="230" SelectionMode="None" Visibility="Collapsed">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:UploadBatchViewModel">
+                                    <Border Padding="8" Margin="0,2" CornerRadius="7" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                        <StackPanel Spacing="6">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                                                    <Grid>
+                                                        <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontSize="12" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                                    </Grid>
+                                                    <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
+                                                    <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" Visibility="{x:Bind DetailVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseUploadBatch_Click" />
+                                                <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeUploadBatch_Click" />
+                                                <Button Grid.Column="3" Content="Cancel" Tag="{x:Bind Id}" Visibility="{x:Bind CanCancel, Mode=OneWay}" Click="CancelUploadBatch_Click" />
+                                                <Button Grid.Column="4" Content="Retry" Tag="{x:Bind Id}" Visibility="{x:Bind CanRetry, Mode=OneWay}" Click="RetryUploadBatch_Click" />
+                                            </Grid>
+                                            <ItemsControl ItemsSource="{x:Bind Files, Mode=OneWay}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="local:UploadBatchFileViewModel">
+                                                        <Border Margin="14,2,0,2" Padding="7,4" CornerRadius="5" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                                            <StackPanel Spacing="2">
+                                                                <Grid>
+                                                                    <TextBlock Text="{x:Bind Name}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                                                    <TextBlock Text="{x:Bind StatusText}" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                                                </Grid>
+                                                                <ProgressBar Value="{x:Bind ProgressPercent}" Maximum="100" Height="3" />
+                                                                <TextBlock Text="{x:Bind DetailText}" FontSize="10" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock x:Name="IndividualTransfersHeader" Text="Individual transfers" Visibility="Collapsed" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <ListView x:Name="TransfersListView" MaxHeight="180" SelectionMode="None">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:TransferViewModel">
+                                    <Grid Padding="4,6" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="4">
+                                            <Grid>
+                                                <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <ProgressBar Value="{x:Bind ProgressPercent, Mode=OneWay}" Maximum="100" />
+                                            <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" Visibility="{x:Bind DetailVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="Pause" Tag="{x:Bind Id}" Visibility="{x:Bind CanPause, Mode=OneWay}" Click="PauseTransfer_Click" />
+                                        <Button Grid.Column="2" Content="Resume" Tag="{x:Bind Id}" Visibility="{x:Bind CanResume, Mode=OneWay}" Click="ResumeTransfer_Click" />
+                                        <Button Grid.Column="3" Content="Cancel" Tag="{x:Bind Id}" Visibility="{x:Bind CanCancel, Mode=OneWay}" Click="CancelTransfer_Click" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </StackPanel>
                 </Expander>
             </Grid>
         </NavigationView>

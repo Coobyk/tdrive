@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     private string _vaultHint = string.Empty;
     private string? _davUrl;
     private string? _pendingCopyText;
+    private Action? _pendingInfoAction;
     private ReleaseUpdateInfo? _pendingUpdate;
 
     public MainWindow()
@@ -167,16 +168,25 @@ public sealed partial class MainWindow : Window
         DrivesPage.Visibility = tag == "drives" ? Visibility.Visible : Visibility.Collapsed;
         TrashPage.Visibility = tag == "trash" ? Visibility.Visible : Visibility.Collapsed;
         UnadoptedPage.Visibility = tag == "unadopted" ? Visibility.Visible : Visibility.Collapsed;
+        BackupPage.Visibility = tag == "backup" ? Visibility.Visible : Visibility.Collapsed;
         AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ShowInfo(string title, string message, InfoBarSeverity severity, string? copyText = null)
+    private void ShowInfo(
+        string title,
+        string message,
+        InfoBarSeverity severity,
+        string? copyText = null,
+        string? actionLabel = null,
+        Action? action = null)
     {
         StatusInfoBar.Title = title;
         StatusInfoBar.Message = message;
         StatusInfoBar.Severity = severity;
         _pendingCopyText = copyText;
-        InfoBarActionBtn.Visibility = copyText is not null ? Visibility.Visible : Visibility.Collapsed;
+        _pendingInfoAction = action;
+        InfoBarActionBtn.Content = actionLabel ?? "Copy";
+        InfoBarActionBtn.Visibility = action is not null || copyText is not null ? Visibility.Visible : Visibility.Collapsed;
         StatusInfoBar.IsOpen = true;
     }
 
@@ -277,6 +287,7 @@ public sealed partial class MainWindow : Window
                     }
                     ShowMainShell("drive");
                     RebuildVisibleEntries();
+                    _core.BackupStatus();
                     if (pending > 0)
                     {
                         _core.ResumeUploads();
@@ -293,11 +304,31 @@ public sealed partial class MainWindow : Window
                 ApplyTransfer(root);
                 break;
 
+            case "ImportPlan":
+                ApplyImportPlan(root);
+                break;
+
+            case "ImportProgress":
+                ApplyImportProgress(root);
+                break;
+
+            case "ImportFinished":
+                ApplyImportFinished(root);
+                break;
+
+            case "UploadBatch":
+                ApplyUploadBatch(root);
+                break;
+
             case "VaultState":
                 _vaultConfigured = root.GetProperty("configured").GetBoolean();
                 _vaultUnlocked = root.GetProperty("unlocked").GetBoolean();
                 _vaultHint = root.TryGetProperty("hint", out var vh) ? (vh.GetString() ?? "") : "";
                 UpdateVaultBadge();
+                break;
+
+            case "BackupStatus":
+                ApplyBackupStatus(root);
                 break;
 
             case "SyncState":
@@ -317,6 +348,7 @@ public sealed partial class MainWindow : Window
             case "Error":
                 var ctx = root.TryGetProperty("context", out var c) ? c.GetString() : "Error";
                 var errMsg = root.TryGetProperty("message", out var m) ? m.GetString() : "Unknown error";
+                if (ctx == "import") NotifyImportPlanError(errMsg ?? "Unknown import error");
                 ShowInfo($"Error ({ctx})", errMsg ?? "", InfoBarSeverity.Error);
                 break;
 
@@ -368,6 +400,10 @@ public sealed partial class MainWindow : Window
 
             case "DavUrl":
                 _davUrl = root.GetProperty("url").GetString();
+                break;
+
+            case "MountState":
+                ApplyMountState(root);
                 break;
 
             case "OptimizePlan":
@@ -459,26 +495,37 @@ public sealed partial class MainWindow : Window
         var total = root.GetProperty("total").GetInt64();
         var state = root.GetProperty("state").GetString() ?? "active";
 
-        if (!_transfersById.TryGetValue(id, out var vm))
+        var suppressBatchRow = IsKnownBatchUploadTransfer(id);
+        TransferViewModel? vm = null;
+        var wasDone = false;
+        if (suppressBatchRow)
         {
-            vm = new TransferViewModel { Id = id };
-            _transfersById[id] = vm;
-            _transfers.Insert(0, vm);
+            if (_transfersById.Remove(id, out var batchRow)) _transfers.Remove(batchRow);
         }
-        var wasDone = vm.State is "done" or "failed";
-        vm.Label = label;
-        vm.Sent = sent;
-        vm.Total = total;
-        vm.State = state;
+        else
+        {
+            if (!_transfersById.TryGetValue(id, out vm))
+            {
+                vm = new TransferViewModel { Id = id };
+                _transfersById[id] = vm;
+                _transfers.Insert(0, vm);
+            }
+            wasDone = vm.State is "done" or "failed";
+            vm.Label = label;
+            vm.Sent = sent;
+            vm.Total = total;
+            vm.State = state;
+        }
 
         if (state == "done" && id.StartsWith("up:", StringComparison.Ordinal) && _countedDoneUploads.Add(id))
         {
             _uploadsDone++;
         }
-        if (!wasDone && state is "done" or "failed")
+        if (!suppressBatchRow && !wasDone && (state is "done" or "failed"))
         {
             _ = FadeCompletedTransferAsync(id);
         }
+        TrackImportTransfer(id, label, state, total);
         UpdateTransfersHeader();
     }
 
@@ -704,6 +751,11 @@ public sealed partial class MainWindow : Window
                 _ = ShowSettingsDialogAsync();
                 RestoreDriveNavSelection();
                 break;
+            case "backup":
+                EnsureBackupUi();
+                _core.BackupStatus();
+                SwitchPage("backup");
+                break;
             case "accounts":
                 _core.ListAccounts();
                 SwitchPage("accounts");
@@ -733,6 +785,14 @@ public sealed partial class MainWindow : Window
 
     private void InfoBarActionBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_pendingInfoAction is not null)
+        {
+            var action = _pendingInfoAction;
+            _pendingInfoAction = null;
+            InfoBarActionBtn.Visibility = Visibility.Collapsed;
+            action();
+            return;
+        }
         if (string.IsNullOrEmpty(_pendingCopyText)) return;
         var dp = new DataPackage();
         dp.SetText(_pendingCopyText);
@@ -1445,6 +1505,12 @@ public sealed partial class MainWindow : Window
         {
             _transfers.Remove(item);
             _transfersById.Remove(item.Id);
+        }
+        var finishedBatches = _uploadBatches.Where(b => b.IsTerminal).ToList();
+        foreach (var batch in finishedBatches)
+        {
+            _uploadBatches.Remove(batch);
+            _uploadBatchesById.Remove(batch.Id);
         }
         UpdateTransfersHeader();
     }
