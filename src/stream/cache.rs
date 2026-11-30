@@ -85,14 +85,17 @@ impl ByteLru {
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub fn used_bytes(&self) -> usize {
         self.used
     }
 
+    #[cfg(test)]
     pub fn contains(&mut self, key: &CacheKey) -> bool {
         self.get(key).is_some()
     }

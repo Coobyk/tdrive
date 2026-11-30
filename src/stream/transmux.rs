@@ -177,7 +177,6 @@ pub struct ProbeStream {
 pub struct Probe {
     pub streams: Vec<ProbeStream>,
     pub bit_rate: Option<u64>,
-    pub duration_seconds: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -201,7 +200,6 @@ struct RawStream {
 #[derive(Deserialize, Default)]
 struct RawFormat {
     bit_rate: Option<String>,
-    duration: Option<String>,
 }
 
 pub fn parse_probe(json: &[u8]) -> Result<Probe> {
@@ -217,7 +215,6 @@ pub fn parse_probe(json: &[u8]) -> Result<Probe> {
             })
             .collect(),
         bit_rate: raw.format.bit_rate.and_then(|v| v.parse().ok()),
-        duration_seconds: raw.format.duration.and_then(|v| v.parse().ok()),
     })
 }
 

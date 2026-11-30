@@ -147,18 +147,6 @@ impl HlsManager {
         })
     }
 
-    fn status(&self, key: &str) -> HlsJob {
-        if self.cache.complete(key) {
-            self.cache.touch(key);
-            return HlsJob::Ready;
-        }
-        self.jobs
-            .lock()
-            .unwrap()
-            .get(key)
-            .cloned()
-            .unwrap_or(HlsJob::Running)
-    }
 
     /// Start a transmux unless one is already running/complete for this
     /// content identity. The input is this server's tokenized plaintext
@@ -303,6 +291,17 @@ pub fn preview_url(token: &str) -> Result<String> {
 /// Extract the token from a stream URL returned by `open`.
 pub fn token_from_url(url: &str) -> Option<&str> {
     url.split('/').nth(4)
+}
+
+/// Whether this file needs the ffmpeg copy-only HLS path for browser
+/// playback. Browser-compatible containers always keep direct streaming.
+pub fn needs_transmux(name: &str) -> bool {
+    transmux_container(name) && !direct_container(name)
+}
+
+/// MIME mapping exposed for stream metadata events.
+pub fn mime_type(name: &str) -> String {
+    mime_for(name)
 }
 
 fn warm_mp4_index(state: &ConnState, remote: &Remote, token: &str) {

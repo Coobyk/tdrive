@@ -258,6 +258,18 @@ pub enum Command {
     Stream {
         obj: String,
     },
+    /// Fetch locally persisted resume state for one object.
+    GetPlaybackPosition {
+        drive_id: i64,
+        object_id: String,
+    },
+    /// Persist resume state for one object on this device.
+    SetPlaybackPosition {
+        drive_id: i64,
+        object_id: String,
+        position_seconds: f64,
+        duration_seconds: f64,
+    },
     /// Write op issued by the WebDAV server; reply carries the result.
     VfsWrite {
         op: VfsOp,
@@ -419,6 +431,15 @@ pub enum Event {
     },
     StreamUrl {
         url: String,
+        /// ffmpeg copy-only fMP4/HLS master for containers browsers cannot
+        /// direct-stream; absent for direct-compatible files.
+        hls_url: Option<String>,
+        /// Best stored video preview frame endpoint, when a rendition exists.
+        preview_url: Option<String>,
+        mime_type: String,
+    },
+    PlaybackPosition {
+        position: Option<crate::playback::PlaybackPosition>,
     },
     DavUrl {
         url: String,
@@ -570,6 +591,12 @@ pub fn spawn() -> Handle {
                 journal_path: config::journal_path()
                     .unwrap_or_else(|_| std::env::temp_dir().join("tdrive-journal.json")),
                 journal: Journal::default(),
+                playback_positions: crate::playback::PlaybackStore::load(
+                    config::playback_positions_path().unwrap_or_else(|_| {
+                        std::env::temp_dir().join("tdrive-playback_positions.json")
+                    }),
+                    crate::playback::PLAYBACK_POSITION_CAP,
+                ),
                 rx: cmd_rx,
                 tx: ev_tx,
             };
@@ -679,6 +706,7 @@ struct Worker {
     last_live_sync: std::time::Instant,
     journal: Journal,
     journal_path: PathBuf,
+    playback_positions: crate::playback::PlaybackStore,
     rx: mpsc::UnboundedReceiver<Command>,
     tx: async_channel::Sender<Event>,
     cmd_tx: mpsc::UnboundedSender<Command>,
@@ -838,6 +866,36 @@ impl Worker {
             Command::FetchPreview { file_id } => self.spawn_preview_fetch(&file_id),
             Command::Adopt { msg_id, parent } => self.adopt(msg_id, parent).await,
             Command::Stream { obj } => self.stream(&obj).await,
+            Command::GetPlaybackPosition {
+                drive_id,
+                object_id,
+            } => {
+                let position = self.playback_positions.get(drive_id, &object_id);
+                self.emit(Event::PlaybackPosition { position });
+                Ok(())
+            }
+            Command::SetPlaybackPosition {
+                drive_id,
+                object_id,
+                position_seconds,
+                duration_seconds,
+            } => {
+                match self.playback_positions.set(
+                    drive_id,
+                    object_id,
+                    position_seconds,
+                    duration_seconds,
+                ) {
+                    Ok(position) => self.emit(Event::PlaybackPosition {
+                        position: Some(position),
+                    }),
+                    Err(e) => self.emit(Event::Error {
+                        context: "playback",
+                        message: format!("{e:#}"),
+                    }),
+                }
+                Ok(())
+            }
             Command::VfsWrite { op, reply } => {
                 let _ = reply.send(self.dav_write(op).await.map_err(|e| format!("{e:#}")));
                 Ok(())

@@ -707,12 +707,13 @@ impl Root {
             Event::DavUrl { url } => {
                 self.status = format!("mount: {url}");
             }
-            Event::StreamUrl { url } => {
+            Event::StreamUrl { url, .. } => {
                 // The tokenized URL is the capability — hand it to the
                 // default handler (browser / media player).
                 self.status = format!("streaming: {url}");
                 let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
             }
+            Event::PlaybackPosition { .. } => {}
             Event::Error { context, message } => {
                 self.status = format!("{context}: {message}");
             }
