@@ -10,7 +10,8 @@ public sealed partial class MainWindow
     private enum StreamRequestPurpose
     {
         InAppPlayer,
-        ExternalHandoff
+        ExternalHandoff,
+        InlineViewer
     }
 
     private sealed class PendingStreamRequest
@@ -19,6 +20,7 @@ public sealed partial class MainWindow
         public string FileName { get; init; } = string.Empty;
         public StreamRequestPurpose Purpose { get; init; }
         public DateTimeOffset CreatedAt { get; init; }
+        public bool Completed { get; set; }
     }
 
     private sealed class StreamInfo

@@ -96,8 +96,9 @@ public sealed partial class MainWindow
 
     private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (ViewerOverlay.Visibility == Visibility.Visible && TryHandleViewerKey(e))
+        if (ViewerOverlay.Visibility == Visibility.Visible)
         {
+            TryHandleViewerKey(e);
             return;
         }
 
@@ -260,13 +261,9 @@ public sealed partial class MainWindow
         {
             NavigateToFolder(item.Id);
         }
-        else if (item.IsImage || item.HasPreview || item.IsVideo)
-        {
-            OpenViewer(item.Id);
-        }
         else
         {
-            _ = DownloadEntryAsync(item);
+            OpenViewer(item.Id);
         }
     }
 
@@ -529,7 +526,7 @@ public sealed partial class MainWindow
         {
             AddMenuItem(menu, "Download...", () => _ = DownloadEntryAsync(primary));
             AddMenuItem(menu, "View", () => OpenViewer(primary.Id));
-            AddMenuItem(menu, "Stream externally", () => QueueStreamRequest(primary.Id, StreamRequestPurpose.ExternalHandoff));
+            AddMenuItem(menu, "Stream externally", () => RequestExternalStream(primary.Id));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
 

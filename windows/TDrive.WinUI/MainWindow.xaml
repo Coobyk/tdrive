@@ -1184,7 +1184,7 @@
                     <Button x:Name="ViewerZoomLabel" Content="100%" Width="58" Click="ViewerZoomReset_Click" ToolTipService.ToolTip="Reset zoom" />
                     <Button x:Name="ViewerZoomInBtn" Content="+" Width="34" Click="ViewerZoomIn_Click" ToolTipService.ToolTip="Zoom in" />
                     <Button x:Name="ViewerDownloadBtn" Content="Download" Click="ViewerDownload_Click" />
-                    <Button x:Name="ViewerStreamBtn" Content="Play externally" Click="ViewerStream_Click" />
+                    <Button x:Name="ViewerStreamBtn" Content="Open externally" Click="ViewerStream_Click" />
                     <Button x:Name="ViewerFullscreenBtn" Content="Full screen" Visibility="Collapsed" Click="ViewerFullscreen_Click" ToolTipService.ToolTip="Toggle full screen (F)" />
                     <Button x:Name="ViewerDetailsBtn" Content="Details" Click="ViewerDetails_Click" />
                     <Button Content="✕" Width="36" Click="ViewerClose_Click" ToolTipService.ToolTip="Close (Esc)" />
@@ -1241,6 +1241,133 @@
                                 IsZoomButtonVisible="False" />
                         </MediaPlayerElement.TransportControls>
                     </MediaPlayerElement>
+
+                    <Grid x:Name="PdfViewerPanel" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <ScrollViewer
+                            x:Name="PdfScrollViewer"
+                            Grid.Row="0"
+                            HorizontalScrollMode="Enabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto"
+                            ZoomMode="Disabled">
+                            <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Image x:Name="PdfPageImage" Margin="18" Stretch="Uniform" />
+                            </Grid>
+                        </ScrollViewer>
+                        <ProgressRing x:Name="PdfLoadingRing" Grid.Row="0" Width="36" Height="36" IsActive="False" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border
+                            Grid.Row="1"
+                            Margin="0,0,0,12"
+                            Padding="6"
+                            CornerRadius="8"
+                            Background="#CC222222"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="PdfPrevPageBtn" Content="‹ Page" Click="PdfPrevPage_Click" />
+                                <TextBlock x:Name="PdfPageStatusText" Text="Page – / –" MinWidth="92" TextAlignment="Center" VerticalAlignment="Center" />
+                                <Button x:Name="PdfNextPageBtn" Content="Page ›" Click="PdfNextPage_Click" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Grid x:Name="TextViewerPanel" Visibility="Collapsed">
+                        <ScrollViewer
+                            x:Name="TextViewerScroll"
+                            HorizontalScrollMode="Enabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto"
+                            ZoomMode="Disabled">
+                            <TextBlock
+                                x:Name="TextViewerText"
+                                Margin="18"
+                                FontFamily="Cascadia Mono"
+                                FontSize="13"
+                                IsTextSelectionEnabled="True"
+                                TextWrapping="NoWrap" />
+                        </ScrollViewer>
+                    </Grid>
+
+                    <Grid x:Name="MarkdownViewerPanel" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Padding="4" Margin="12,10,12,0" CornerRadius="7" Background="#33FFFFFF" HorizontalAlignment="Right">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <Button x:Name="MarkdownRenderedBtn" Content="Rendered" Padding="10,4" Click="MarkdownRendered_Click" />
+                                <Button x:Name="MarkdownRawBtn" Content="Raw" Padding="10,4" Click="MarkdownRaw_Click" />
+                            </StackPanel>
+                        </Border>
+                        <ScrollViewer
+                            x:Name="MarkdownRenderedScroll"
+                            Grid.Row="1"
+                            HorizontalScrollMode="Disabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Auto">
+                            <RichTextBlock x:Name="MarkdownRenderedView" Margin="22,14,22,22" TextWrapping="Wrap" />
+                        </ScrollViewer>
+                        <ScrollViewer
+                            x:Name="MarkdownRawScroll"
+                            Grid.Row="1"
+                            Visibility="Collapsed"
+                            HorizontalScrollMode="Enabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto">
+                            <TextBlock
+                                x:Name="MarkdownRawText"
+                                Margin="18"
+                                FontFamily="Cascadia Mono"
+                                FontSize="13"
+                                IsTextSelectionEnabled="True"
+                                TextWrapping="NoWrap" />
+                        </ScrollViewer>
+                    </Grid>
+
+                    <Grid x:Name="AudioViewerPanel" Visibility="Collapsed">
+                        <Border
+                            Width="620"
+                            Padding="22"
+                            CornerRadius="12"
+                            Background="#F0222222"
+                            BorderBrush="#44FFFFFF"
+                            BorderThickness="1"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
+                            <Grid ColumnSpacing="18">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="88" Height="88" CornerRadius="12" Background="#335591E0" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8D6;" FontSize="38" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock x:Name="AudioTitleText" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="AudioSubtitleText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Ready to stream" />
+                                    <MediaPlayerElement
+                                        x:Name="AudioPlayerElement"
+                                        Height="88"
+                                        AutoPlay="False"
+                                        AreTransportControlsEnabled="True"
+                                        HorizontalAlignment="Stretch" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                                        <Button x:Name="AudioPrevBtn" Content="‹ Previous" Click="AudioPrev_Click" />
+                                        <Button x:Name="AudioNextBtn" Content="Next ›" Click="AudioNext_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
                     <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                         <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
                         <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />

@@ -14,18 +14,20 @@ public sealed partial class MainWindow
 {
     // ── Stream request correlation ────────────────────────────────────────
 
-    private void QueueStreamRequest(string fileId, StreamRequestPurpose purpose)
+    private PendingStreamRequest? QueueStreamRequest(string fileId, StreamRequestPurpose purpose)
     {
         PrunePendingStreamRequests();
-        if (!_filesById.TryGetValue(fileId, out var file)) return;
-        _pendingStreamRequests.Add(new PendingStreamRequest
+        if (!_filesById.TryGetValue(fileId, out var file)) return null;
+        var request = new PendingStreamRequest
         {
             FileId = fileId,
             FileName = file.Name,
             Purpose = purpose,
             CreatedAt = DateTimeOffset.UtcNow
-        });
+        };
+        _pendingStreamRequests.Add(request);
         _core.Stream(fileId);
+        return request;
     }
 
     private void PrunePendingStreamRequests()
@@ -69,6 +71,7 @@ public sealed partial class MainWindow
         if (index < 0) index = 0;
         var request = _pendingStreamRequests[index];
         _pendingStreamRequests.RemoveAt(index);
+        request.Completed = true;
         return request;
     }
 
@@ -89,6 +92,11 @@ public sealed partial class MainWindow
         if (request.Purpose == StreamRequestPurpose.ExternalHandoff)
         {
             OpenExternalStream(info);
+            return;
+        }
+        if (request.Purpose == StreamRequestPurpose.InlineViewer)
+        {
+            HandleInlineViewerStream(request.FileId, info.Url, info.MimeType);
             return;
         }
 
