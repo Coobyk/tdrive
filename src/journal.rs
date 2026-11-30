@@ -421,6 +421,42 @@ mod tests {
     }
 
     #[test]
+    fn upload_job_round_trip_preserves_encryption_pause_and_batch_state() {
+        let mut single = session(1024);
+        let receipt = single.receipt_for(0, &[9u8; 1024]).unwrap();
+        single.record(receipt);
+        let job = UploadJob {
+            upload_uuid: "upload-key".into(),
+            channel_id: 7,
+            local_path: PathBuf::from("cipher.bin"),
+            source_path: PathBuf::from("plain.bin"),
+            name: "plain.bin".into(),
+            parent: "folder".into(),
+            stored_size: 2048,
+            plaintext_size: 1024,
+            source_size: 1024,
+            source_mtime_secs: 12,
+            source_mtime_nanos: 34,
+            encrypted: true,
+            enc_salt_b64: "salt".into(),
+            enc_header_b64: "header".into(),
+            paused: true,
+            batch_id: "batch".into(),
+            parts: Vec::new(),
+            single_session: Some(single),
+            manifest_msg_id: None,
+            started_at: 99,
+        };
+        let text = serde_json::to_string(&job).unwrap();
+        let back: UploadJob = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.enc_salt_b64, "salt");
+        assert_eq!(back.enc_header_b64, "header");
+        assert!(back.paused);
+        assert_eq!(back.batch_id, "batch");
+        assert_eq!(back.single_session.unwrap().accepted_bytes(), 1024);
+    }
+
+    #[test]
     fn upload_job_identity_checks_size_and_mtime() {
         let dir = std::env::temp_dir().join(format!("journal-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

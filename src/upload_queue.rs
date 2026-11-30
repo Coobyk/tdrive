@@ -130,7 +130,10 @@ impl UploadBatch {
 
     pub fn has_failed_work(&self) -> bool {
         self.scan_error.is_some()
-            || self.files.iter().any(|f| f.state == UploadFileState::Failed)
+            || self
+                .files
+                .iter()
+                .any(|f| f.state == UploadFileState::Failed)
     }
 
     pub fn aggregate(&self) -> BatchAggregate {
@@ -173,9 +176,7 @@ impl UploadQueue {
         let waiting = self
             .batches
             .values()
-            .filter(|b| {
-                b.channel_id == batch.channel_id && b.state == UploadBatchState::Waiting
-            })
+            .filter(|b| b.channel_id == batch.channel_id && b.state == UploadBatchState::Waiting)
             .count();
         if waiting >= MAX_WAITING_BATCHES {
             bail!("upload queue is full (10 batches waiting)");
@@ -197,9 +198,7 @@ impl UploadQueue {
     }
 
     pub fn batches(&self) -> impl Iterator<Item = &UploadBatch> {
-        self.order
-            .iter()
-            .filter_map(|id| self.batches.get(id))
+        self.order.iter().filter_map(|id| self.batches.get(id))
     }
 
     /// The active slot is occupied by Active and Paused batches alike —
@@ -265,7 +264,10 @@ impl UploadQueue {
         }
         batch.state = UploadBatchState::Cancelled;
         for file in &mut batch.files {
-            if matches!(file.state, UploadFileState::Pending | UploadFileState::Paused) {
+            if matches!(
+                file.state,
+                UploadFileState::Pending | UploadFileState::Paused
+            ) {
                 file.state = UploadFileState::Cancelled;
             }
         }
@@ -379,7 +381,7 @@ impl UploadQueue {
             bail!("upload batch has no failed files");
         }
         batch.scan_error = None;
-        batch.state = UploadBatchState::Active;
+        batch.state = UploadBatchState::Waiting;
         Ok(n)
     }
 }
@@ -446,7 +448,8 @@ mod tests {
         q.activate("a").unwrap();
         q.add_file("a", file("pending")).unwrap();
         q.add_file("a", file("active")).unwrap();
-        q.mark_file("active", UploadFileState::Active, None).unwrap();
+        q.mark_file("active", UploadFileState::Active, None)
+            .unwrap();
         q.cancel("a").unwrap();
         let b = q.get("a").unwrap();
         assert_eq!(b.file("pending").unwrap().state, UploadFileState::Cancelled);
@@ -479,9 +482,27 @@ mod tests {
         assert_eq!(q.finalize_if_ready("a"), Some(UploadBatchState::Failed));
         assert_eq!(q.retry_failed("a").unwrap(), 1);
         let b = q.get("a").unwrap();
-        assert_eq!(b.state, UploadBatchState::Active);
+        assert_eq!(b.state, UploadBatchState::Waiting);
         assert_eq!(b.file("good").unwrap().state, UploadFileState::Done);
         assert_eq!(b.file("bad").unwrap().state, UploadFileState::Pending);
+    }
+
+    #[test]
+    fn scan_completion_finalizes_empty_and_scan_failed_batches() {
+        let mut q = UploadQueue::default();
+        q.enqueue(batch("empty", 1)).unwrap();
+        q.activate("empty").unwrap();
+        q.scan_done("empty", None).unwrap();
+        assert_eq!(q.finalize_if_ready("empty"), Some(UploadBatchState::Done));
+
+        q.enqueue(batch("scan-error", 1)).unwrap();
+        q.activate("scan-error").unwrap();
+        q.scan_done("scan-error", Some("permission denied".into()))
+            .unwrap();
+        assert_eq!(
+            q.finalize_if_ready("scan-error"),
+            Some(UploadBatchState::Failed)
+        );
     }
 
     #[test]

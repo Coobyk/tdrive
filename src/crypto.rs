@@ -631,6 +631,7 @@ pub fn encrypt_file_with_header(
 
 /// Encrypt a plaintext file to a TDE1 ciphertext file. Returns the stored
 /// (ciphertext) size.
+#[cfg(test)]
 pub fn encrypt_file(master: &[u8; MASTER_KEY_LEN], pt_path: &Path, ct_path: &Path) -> Result<u64> {
     let plaintext_size = std::fs::metadata(pt_path)?.len();
     let header = new_tde1_header(plaintext_size)?;

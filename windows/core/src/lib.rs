@@ -899,6 +899,11 @@ mod tests {
             r#"{"cmd":"OpenChannel","id":42,"access_hash":99,"title":"Drive","kind":"broadcast"}"#,
             r#"{"cmd":"Mkdir","parent":"","name":"Docs"}"#,
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
+            r#"{"cmd":"PauseUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"ResumeUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"CancelUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"RemoveUploadBatch","id":"batch-1"}"#,
+            r#"{"cmd":"RetryUploadBatch","id":"batch-1"}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"ListAccounts"}"#,
         ];
@@ -924,6 +929,37 @@ mod tests {
         assert_eq!(v["info"]["kind"], "broadcast");
         assert_eq!(v["info"]["is_personal"], true);
         assert_eq!(v["pending_uploads"], 2);
+    }
+
+    #[test]
+    fn upload_batch_event_serializes_progress_state() {
+        let ev = EventDto::from(Event::UploadBatch(tg::UploadBatchUpdate {
+            id: "batch-1".into(),
+            state: UploadBatchState::Active,
+            total_files: 2,
+            completed_files: 1,
+            failed_files: 0,
+            cancelled_files: 0,
+            total_bytes: 200,
+            sent_bytes: 150,
+            bytes_per_sec: 50,
+            files: vec![UploadBatchFile {
+                key: "file-key".into(),
+                path: PathBuf::from("C:\\a.txt"),
+                parent: String::new(),
+                name: "a.txt".into(),
+                state: UploadFileState::Done,
+                bytes_total: 100,
+                bytes_sent: 100,
+                error: None,
+            }],
+        }));
+        let v: serde_json::Value = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["event"], "UploadBatch");
+        assert_eq!(v["batch"]["state"], "active");
+        assert_eq!(v["batch"]["completed_files"], 1);
+        assert_eq!(v["batch"]["bytes_per_sec"], 50);
+        assert_eq!(v["batch"]["files"][0]["state"], "done");
     }
 
     #[test]

@@ -259,8 +259,7 @@ async fn recover_msg_id(client: &Client, peer: PeerRef, header: &str) -> i64 {
 /// worker — the drive's resumable-part boundary (offset) is preserved
 /// so TDX1 parts map 1:1 onto Telegram files as before.
 
-pub type UploadIoFuture<T> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>;
+pub type UploadIoFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>;
 pub type SavePartHook = Arc<dyn Fn(i32, Vec<u8>) -> UploadIoFuture<bool> + Send + Sync>;
 pub type CheckpointHook = Arc<dyn Fn(UploadChunkReceipt) -> UploadIoFuture<()> + Send + Sync>;
 
@@ -444,14 +443,7 @@ pub async fn upload_file_session(
         })
     });
     upload_chunked(
-        path,
-        offset,
-        session,
-        workers,
-        progress,
-        checkpoint,
-        save_part,
-        cancel,
+        path, offset, session, workers, progress, checkpoint, save_part, cancel,
     )
     .await?;
 
@@ -472,34 +464,6 @@ pub async fn upload_file_session(
         .into()
     };
     Ok(grammers_client::media::Uploaded::from_raw(raw))
-}
-
-/// Compatibility wrapper for one-shot uploads: fresh session, no durable
-/// checkpoints. Resumable transfer code uses `new_upload_session` +
-/// `upload_file_session` directly.
-pub async fn upload_parallel(
-    client: &Client,
-    path: &std::path::Path,
-    offset: u64,
-    size: u64,
-    name: String,
-    workers: usize,
-    progress: impl Fn(i64) + Send + Sync + 'static,
-) -> Result<grammers_client::media::Uploaded> {
-    let session = new_upload_session(path, offset, size).await?;
-    let checkpoint: CheckpointHook = Arc::new(|_| Box::pin(async { Ok(()) }));
-    upload_file_session(
-        client,
-        path,
-        offset,
-        name,
-        workers,
-        &session,
-        progress,
-        checkpoint,
-        None,
-    )
-    .await
 }
 
 #[cfg(test)]
@@ -590,7 +554,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             calls.lock().unwrap().as_slice(),
-            &[(1, (TELEGRAM_CHUNK_BYTES + 137 - TELEGRAM_CHUNK_BYTES) as usize)]
+            &[(
+                1,
+                (TELEGRAM_CHUNK_BYTES + 137 - TELEGRAM_CHUNK_BYTES) as usize
+            )]
         );
         assert_eq!(*progress_values.lock().unwrap().last().unwrap(), size);
         std::fs::remove_dir_all(&dir).ok();
@@ -603,9 +570,8 @@ mod tests {
         let path = dir.join("body.bin");
         std::fs::write(&path, vec![1u8; 1024]).unwrap();
         let session = TelegramUploadSession::new(78, 1024, false, "md5".into());
-        let checkpoint: CheckpointHook = Arc::new(|_| {
-            Box::pin(async { anyhow::bail!("journal write failed") })
-        });
+        let checkpoint: CheckpointHook =
+            Arc::new(|_| Box::pin(async { anyhow::bail!("journal write failed") }));
         let save: SavePartHook = Arc::new(|_, _| Box::pin(async { Ok(true) }));
         let err = upload_chunked(&path, 0, &session, 1, |_| {}, checkpoint, save, None)
             .await

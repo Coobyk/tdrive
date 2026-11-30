@@ -1,8 +1,8 @@
 //! Upload engine — single files, archives, directory walks, multipart
 //! staging, byte-level MTProto session resume, and journal reconciliation.
 use super::*;
-use base64::Engine as _;
 use crate::remote::{CheckpointHook, new_upload_session, upload_file_session};
+use base64::Engine as _;
 
 const SINGLE_SESSION_PART: i32 = -1;
 const B64: base64::engine::general_purpose::GeneralPurpose =
@@ -45,7 +45,7 @@ fn reconcile_upload_job(ns: &Namespace, job: &mut UploadJob) -> bool {
     false
 }
 
-fn uploaded_bytes(job: &UploadJob) -> i64 {
+pub(super) fn uploaded_bytes(job: &UploadJob) -> i64 {
     if job.is_multipart() {
         job.parts
             .iter()
@@ -53,10 +53,7 @@ fn uploaded_bytes(job: &UploadJob) -> i64 {
                 if p.msg_id.is_some() {
                     p.size
                 } else {
-                    p.session
-                        .as_ref()
-                        .map(|s| s.accepted_bytes())
-                        .unwrap_or(0)
+                    p.session.as_ref().map(|s| s.accepted_bytes()).unwrap_or(0)
                 }
             })
             .sum()
@@ -273,9 +270,7 @@ impl Worker {
             .unwrap_or(0);
         // Rows with a publication id are finished by definition; they only
         // exist when the process died in the small post-publish cleanup gap.
-        self.journal
-            .uploads
-            .retain(|j| j.manifest_msg_id.is_none());
+        self.journal.uploads.retain(|j| j.manifest_msg_id.is_none());
         let jobs: Vec<UploadJob> = self
             .journal
             .resumable_uploads(channel_id)
@@ -283,6 +278,12 @@ impl Worker {
             .cloned()
             .collect();
         for mut job in jobs {
+            if self
+                .cancels
+                .contains_key(&upload_transfer_id(&job.upload_uuid))
+            {
+                continue;
+            }
             // Reconcile before retrying anything: an uncertain manifest or
             // part publication may already be visible in the freshly synced
             // namespace, in which case no byte is sent again.
@@ -365,6 +366,9 @@ impl Worker {
                 continue;
             }
             let id = download_transfer_id(&job.file_id);
+            if self.cancels.contains_key(&id) {
+                continue;
+            }
             let name = job.name.clone();
             if let Err(e) = self.spawn_cancellable(&id, &name, move |ctx| async move {
                 Self::run_download_task(&ctx, job).await
@@ -387,9 +391,7 @@ impl Worker {
     fn unique_remote_name(&mut self, parent: &str, name: &str) -> String {
         let taken = |n: &str| {
             self.namespace.list(parent).iter().any(|e| e.name() == n)
-                || self
-                    .reserved_names
-                    .contains(&format!("{parent}\0{n}"))
+                || self.reserved_names.contains(&format!("{parent}\0{n}"))
         };
         let pick = if taken(name) {
             let (stem, ext) = match name.rsplit_once('.') {
@@ -529,7 +531,10 @@ impl Worker {
 
     fn emit_batch_snapshot(&mut self, batch: &UploadBatch) {
         let aggregate = batch.aggregate();
-        let bytes_per_sec = if batch.state == UploadBatchState::Active {
+        let bytes_per_sec = if matches!(
+            batch.state,
+            UploadBatchState::Active | UploadBatchState::Paused
+        ) {
             self.batch_meter
                 .get(&batch.id)
                 .map(|(started, _)| {
@@ -586,7 +591,8 @@ impl Worker {
             return Ok(());
         };
         let token = CancellationToken::new();
-        self.cancels.insert(Self::batch_scan_key(&batch_id), token.clone());
+        self.cancels
+            .insert(Self::batch_scan_key(&batch_id), token.clone());
         let ctx = self.transfer_ctx(token)?;
         tokio::spawn(async move {
             let result = Self::upload_items_task(
@@ -629,11 +635,9 @@ impl Worker {
             .cloned()
             .collect();
         for file in to_start {
-            let _ = self.upload_queue.mark_file(
-                &file.key,
-                UploadFileState::Active,
-                None,
-            );
+            let _ = self
+                .upload_queue
+                .mark_file(&file.key, UploadFileState::Active, None);
             self.emit_batch_update(batch_id);
             if let Err(e) = self
                 .upload_keyed(file.path.clone(), file.parent.clone(), file.key.clone())
@@ -709,7 +713,7 @@ impl Worker {
         self.batch_meter
             .insert(id.to_string(), (std::time::Instant::now(), 0));
         self.emit_batch_update(id);
-        self.pump_batch_files(id).await
+        self.pump_upload_queue()
     }
 
     /// Confirming UploadItems creates a batch envelope; the scanner only
@@ -828,7 +832,11 @@ impl Worker {
         password: Option<String>,
     ) -> Result<()> {
         let name = name.trim().trim_end_matches(".7z").replace('/', "-");
-        let name = if name.is_empty() { "archive".into() } else { name };
+        let name = if name.is_empty() {
+            "archive".into()
+        } else {
+            name
+        };
         let out = config::staging_dir()
             .unwrap_or_else(|_| std::env::temp_dir())
             .join(format!("{name}.7z"));
@@ -897,14 +905,9 @@ impl Worker {
             return Ok(());
         }
 
-        let session = verified_upload_session(
-            ctx,
-            &job,
-            SINGLE_SESSION_PART,
-            0,
-            job.stored_size as u64,
-        )
-        .await?;
+        let session =
+            verified_upload_session(ctx, &job, SINGLE_SESSION_PART, 0, job.stored_size as u64)
+                .await?;
         let initially_done = session.accepted_bytes();
         ctx.update(
             &transfer_id,
@@ -956,10 +959,7 @@ impl Worker {
             job.plaintext_size,
             job.upload_uuid.clone(),
         ));
-        let msg_id = ctx
-            .remote
-            .send_doc_op(ctx.peer, uploaded, &caption)
-            .await?;
+        let msg_id = ctx.remote.send_doc_op(ctx.peer, uploaded, &caption).await?;
         if msg_id <= 0 {
             anyhow::bail!("send outcome unknown (msg id 0)");
         }
@@ -1054,7 +1054,8 @@ impl Worker {
             }
             let offset = idx as i64 * MAX_PART_BYTES;
             let size = job.parts[idx as usize].size;
-            let session = verified_upload_session(ctx, &job, idx, offset as u64, size as u64).await?;
+            let session =
+                verified_upload_session(ctx, &job, idx, offset as u64, size as u64).await?;
             job.parts[idx as usize].session = Some(session);
             let msg_id = Self::send_part(ctx, &job, idx, offset, size).await?;
             job.parts[idx as usize].msg_id = Some(msg_id);
@@ -1188,10 +1189,7 @@ impl Worker {
             .await?
         };
         let caption = wire::format(&ops::file_part(job.upload_uuid.clone(), index, size));
-        let msg_id = ctx
-            .remote
-            .send_doc_op(ctx.peer, uploaded, &caption)
-            .await?;
+        let msg_id = ctx.remote.send_doc_op(ctx.peer, uploaded, &caption).await?;
         if msg_id <= 0 {
             anyhow::bail!("send outcome unknown (msg id 0)");
         }

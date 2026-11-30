@@ -44,7 +44,9 @@ mod upload;
 mod vault;
 mod vfs;
 
-pub(crate) use media::{is_image_name, is_video_name};
+pub(crate) use media::is_image_name;
+#[cfg(feature = "gui")]
+pub(crate) use media::is_video_name;
 
 pub const MAX_PART_BYTES: i64 = 1900 * 1024 * 1024;
 pub const LARGE_FILE_MAX_BYTES: i64 = 40 * 1024 * 1024 * 1024;
@@ -623,7 +625,6 @@ pub fn spawn() -> Handle {
                 channel_kind: DriveKind::Personal,
                 paused_downloads: std::collections::HashSet::new(),
                 paused_uploads: std::collections::HashSet::new(),
-                single_uploads: std::collections::HashMap::new(),
                 cancelled: std::collections::HashSet::new(),
                 pending_optimize: Vec::new(),
                 reserved_names: std::collections::HashSet::new(),
@@ -731,6 +732,13 @@ impl TransferCtx {
                         return Ok(key);
                     }
                 }
+                // notify_waiters carries no permit; the slow recheck closes
+                // the unlock-between-check-and-wait race without busy polling.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                    if let Some(key) = self.remote.master_key() {
+                        return Ok(key);
+                    }
+                }
                 _ = self.token.cancelled() => {
                     anyhow::bail!("upload cancelled while waiting for vault unlock");
                 }
@@ -761,14 +769,8 @@ struct Worker {
     /// Paused downloads (transfer ids) — resume looks the job up
     /// in the journal, which still holds the destination.
     paused_downloads: std::collections::HashSet<String>,
-    /// Paused uploads (transfer ids) — suppress the unwind's failure
-    /// report; journaled ones restart from the journal, singles from
-    /// `single_uploads`.
+    /// Paused uploads (transfer ids) — resume restarts the journaled job.
     paused_uploads: std::collections::HashSet<String>,
-    /// uuid → (path, parent, picked name) for single-part uploads —
-    /// they're unjournaled, so pause keeps the restart intent here
-    /// for the session.
-    single_uploads: std::collections::HashMap<String, (PathBuf, String, String)>,
     /// User-cancelled ids — suppress the unwind's failure report the
     /// same way paused ids do.
     cancelled: std::collections::HashSet<String>,
@@ -1187,7 +1189,9 @@ impl Worker {
                 path,
                 parent,
             } => {
-                let bytes_total = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+                let bytes_total = std::fs::metadata(&path)
+                    .map(|m| m.len() as i64)
+                    .unwrap_or(0);
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -1229,10 +1233,10 @@ impl Worker {
                 match parse_transfer_id(&id) {
                     Some(TransferTarget::Upload(uuid)) => {
                         self.journal.uploads.retain(|j| j.upload_uuid != uuid);
-                        self.single_uploads.remove(&uuid);
                         self.paused_uploads.remove(&id);
                         if let Ok(Some(batch_id)) =
-                            self.upload_queue.mark_file(&uuid, UploadFileState::Done, None)
+                            self.upload_queue
+                                .mark_file(&uuid, UploadFileState::Done, None)
                         {
                             self.pump_batch_files(&batch_id).await?;
                             self.finish_batch_if_ready(&batch_id).await?;
@@ -1271,9 +1275,6 @@ impl Worker {
                     }
                 }
                 if !suspended && !was_cancelled {
-                    if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(&id) {
-                        self.single_uploads.remove(&uuid);
-                    }
                     self.emit(Event::Error {
                         context: "transfer",
                         message: format!("{label}: {err}"),
@@ -1408,7 +1409,7 @@ impl Worker {
                 .iter_mut()
                 .find(|j| j.upload_uuid == uuid)
             else {
-                return Box::pin(self.cancel(id)).await;
+                return self.cancel(id).await;
             };
             job.paused = true;
             self.paused_uploads.insert(id.to_string());
@@ -1475,7 +1476,8 @@ impl Worker {
                 };
                 if spawned.is_ok() {
                     if let Ok(Some(batch_id)) =
-                        self.upload_queue.mark_file(&uuid, UploadFileState::Active, None)
+                        self.upload_queue
+                            .mark_file(&uuid, UploadFileState::Active, None)
                     {
                         self.emit_batch_update(&batch_id);
                     }
