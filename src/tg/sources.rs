@@ -899,8 +899,16 @@ impl Worker {
             Self::run_single_upload_task(ctx, job).await
         };
         if result.is_ok() {
+            let file_id = ctx
+                .remote
+                .namespace()
+                .files
+                .values()
+                .find(|f| f.parent == parent && f.name == name)
+                .map(|f| f.id.clone())
+                .unwrap_or_default();
             ctx.emit(Event::SourceSaveDone {
-                file_id: String::new(),
+                file_id,
                 path: format!("{}/{}", parent.trim_end_matches('/'), name),
             });
         }
