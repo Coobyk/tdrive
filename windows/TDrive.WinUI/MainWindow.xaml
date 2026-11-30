@@ -718,6 +718,42 @@
                         </ScrollViewer>
                     </Grid>
 
+                    <Grid x:Name="AudioViewerPanel" Visibility="Collapsed">
+                        <Border
+                            Width="620"
+                            Padding="22"
+                            CornerRadius="12"
+                            Background="#F0222222"
+                            BorderBrush="#44FFFFFF"
+                            BorderThickness="1"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
+                            <Grid ColumnSpacing="18">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="88" Height="88" CornerRadius="12" Background="#335591E0" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8D6;" FontSize="38" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock x:Name="AudioTitleText" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="AudioSubtitleText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Ready to stream" />
+                                    <MediaPlayerElement
+                                        x:Name="AudioPlayerElement"
+                                        Height="88"
+                                        AutoPlay="False"
+                                        AreTransportControlsEnabled="True"
+                                        HorizontalAlignment="Stretch" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                                        <Button Content="‹ Previous" Click="AudioPrev_Click" />
+                                        <Button Content="Next ›" Click="AudioNext_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
                     <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                         <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
                         <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />

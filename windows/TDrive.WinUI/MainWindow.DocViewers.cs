@@ -135,6 +135,7 @@ public sealed partial class MainWindow
         PdfViewerPanel.Visibility = Visibility.Collapsed;
         TextViewerPanel.Visibility = Visibility.Collapsed;
         MarkdownViewerPanel.Visibility = Visibility.Collapsed;
+        AudioViewerPanel.Visibility = Visibility.Collapsed;
     }
 
     private void ResetViewerContentForOpen()
@@ -142,6 +143,7 @@ public sealed partial class MainWindow
         ResetPdfViewer();
         ResetTextViewer();
         ResetMarkdownViewer();
+        ResetAudioViewer();
         HideStreamedViewerPanels();
         ViewerImage.Source = null;
         ViewerImage.Visibility = Visibility.Collapsed;
@@ -247,7 +249,7 @@ public sealed partial class MainWindow
                 _ = LoadMarkdownViewerAsync(file, streamUrl, _viewerLoadGeneration);
                 break;
             case ViewerKind.Audio:
-                ShowViewerMessage("This viewer is still being initialized. Try opening the file again.", loading: false);
+                ShowAudioViewer(file, streamUrl, mimeType);
                 break;
             default:
                 ShowViewerMessage("No inline preview is available for this file type. Use Download or Open externally instead.", loading: false);
