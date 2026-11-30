@@ -285,7 +285,10 @@ impl Worker {
 
         let _ = std::fs::remove_dir_all(&extraction_dir);
         match outcome {
-            Ok(summary) => {
+            Ok(mut summary) => {
+                summary.empty += extraction.empty;
+                summary.oversize += extraction.oversize;
+                summary.ignored += extraction.ignored;
                 let failed = summary.status != ImportCompletionStatus::Done;
                 ctx.emit(Event::ImportFinished(summary.clone()));
                 if failed {

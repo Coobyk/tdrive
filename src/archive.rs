@@ -728,9 +728,8 @@ fn write_extracted_entry<R: Read, F: Fn() -> bool>(
         bail!("unsafe archive entry path: {rel}");
     }
     let (file, actual_dest) = create_unique_extract_file(&dest)?;
-    let read_cap = declared_size
+    let read_cap = (IMPORT_FILE_MAX_BYTES as u64)
         .saturating_add(1)
-        .min((IMPORT_FILE_MAX_BYTES as u64).saturating_add(1))
         .min(remaining as u64 + 1);
     let limited = reader.take(read_cap);
     let mut cancel_reader = CancelReader {
@@ -868,6 +867,11 @@ where
     fs::create_dir_all(staging_parent)?;
     let dir = staging_parent.join(format!("tdrive-import-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
     let strip_root = archive_duplicate_root(&scan.entries, &archive_folder_name(archive_path));
     let mut stats = ArchiveExtraction {
         dir: dir.clone(),
@@ -2067,6 +2071,32 @@ mod tests {
         assert_eq!(plan.files, 1);
         assert_eq!(plan.bytes, 4);
         assert_eq!(plan.error_count, 0);
+        fs::remove_dir_all(extraction.dir).unwrap();
+    }
+
+    #[test]
+    fn extraction_preserves_duplicate_entries_and_accounts_empty_files() {
+        let temp = TempDir::new();
+        let tar_path = temp.path().join("duplicates.tar");
+        let file = File::create(&tar_path).unwrap();
+        let mut tar = tar::Builder::new(file);
+        let one = temp.path().join("one.bin");
+        let two = temp.path().join("two.bin");
+        let empty = temp.path().join("empty.bin");
+        fs::write(&one, b"one").unwrap();
+        fs::write(&two, b"two").unwrap();
+        fs::write(&empty, b"").unwrap();
+        tar.append_path_with_name(&one, "a.txt").unwrap();
+        tar.append_path_with_name(&two, "a.txt").unwrap();
+        tar.append_path_with_name(&empty, "empty.txt").unwrap();
+        tar.finish().unwrap();
+
+        let extraction = extract_archive_to_staging(&tar_path, temp.path(), false).unwrap();
+        assert_eq!(extraction.files, 2);
+        assert_eq!(extraction.empty, 1);
+        assert_eq!(fs::read(extraction.dir.join("a.txt")).unwrap(), b"one");
+        assert_eq!(fs::read(extraction.dir.join("a (2).txt")).unwrap(), b"two");
+        assert!(!extraction.dir.join("empty.txt").exists());
         fs::remove_dir_all(extraction.dir).unwrap();
     }
 
