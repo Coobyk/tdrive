@@ -120,6 +120,11 @@
                         <FontIcon Glyph="&#xEDA2;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="Sources" Tag="sources">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8D4;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Trash" Tag="trash">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE74D;" />
@@ -411,6 +416,194 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
+                </Grid>
+
+                <!-- Page: Telegram Sources -->
+                <Grid x:Name="SourcesPage" Grid.Row="0" Padding="20,12" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="300" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid Grid.Column="0" Margin="0,0,14,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Sources" Style="{StaticResource TitleTextBlockStyle}" />
+                                <TextBlock Text="Browse media from Telegram chats and channels." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button Content="Add" Style="{StaticResource AccentButtonStyle}" Click="AddSource_Click" />
+                                <Button Content="Group" Click="NewSourceGroup_Click" />
+                            </StackPanel>
+                        </Grid>
+                        <ListView x:Name="SourceConnectionsListView" Grid.Row="1" SelectionMode="Single" SelectionChanged="SourceConnections_SelectionChanged">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:SourceListRowViewModel">
+                                    <Border Padding="10,8" Margin="0,2" CornerRadius="7" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <FontIcon Grid.Column="0" Glyph="{x:Bind IconGlyph}" FontSize="17" VerticalAlignment="Center" Margin="{x:Bind Indent}" />
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind Subtitle}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                <Button Content="Rename" Visibility="{x:Bind GroupVisibility}" Tag="{x:Bind Key}" Click="RenameSourceGroup_Click" Padding="7,3" FontSize="11" />
+                                                <Button Content="Delete" Visibility="{x:Bind GroupVisibility}" Tag="{x:Bind Key}" Click="DeleteSourceGroup_Click" Padding="7,3" FontSize="11" />
+                                                <Button Content="Move" Visibility="{x:Bind ConnectionVisibility}" Tag="{x:Bind Key}" Click="MoveSource_Click" Padding="7,3" FontSize="11" />
+                                                <Button Content="Disconnect" Visibility="{x:Bind ConnectionVisibility}" Tag="{x:Bind Key}" Click="DisconnectSource_Click" Padding="7,3" FontSize="11" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+
+                    <Grid Grid.Column="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel x:Name="SourceEmptyPanel" Grid.RowSpan="4" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Visibility="Visible">
+                            <FontIcon Glyph="&#xE8D4;" FontSize="48" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="Choose a source" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+                            <TextBlock Text="Connect a chat, channel, or Saved Messages, then browse its media here." TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+
+                        <Grid x:Name="SourceBrowserPanel" Grid.RowSpan="4" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="1">
+                                    <TextBlock x:Name="SourceTitleText" Text="" Style="{StaticResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="SourceSubtitleText" Text="" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <ProgressRing x:Name="SourceLoadingRing" Width="18" Height="18" IsActive="False" Visibility="Collapsed" />
+                                    <Button Content="Refresh" Click="RefreshSource_Click" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid x:Name="SourceTopicsPanel" Grid.Row="1" Margin="0,0,0,8" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Topics" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <ListView x:Name="SourceTopicsListView" Grid.Column="1" Height="78" SelectionMode="Single" SelectionChanged="SourceTopics_SelectionChanged">
+                                    <ListView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ListView.ItemsPanel>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:SourceTopicRowViewModel">
+                                            <Border Width="150" Padding="9,7" Margin="0,0,7,0" CornerRadius="7" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <StackPanel Spacing="2">
+                                                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{x:Bind Subtitle}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <Button x:Name="MoreTopicsBtn" Grid.Column="2" Content="More" VerticalAlignment="Center" Visibility="Collapsed" Click="MoreTopics_Click" />
+                            </Grid>
+
+                            <Grid Grid.Row="2" Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <RadioButton x:Name="SourceFilterAll" GroupName="SourceMediaKind" Content="All" IsChecked="True" Click="SourceFilter_Click" Tag="all" />
+                                    <RadioButton GroupName="SourceMediaKind" Content="Photos" Click="SourceFilter_Click" Tag="photos" />
+                                    <RadioButton GroupName="SourceMediaKind" Content="Videos" Click="SourceFilter_Click" Tag="videos" />
+                                    <RadioButton GroupName="SourceMediaKind" Content="Documents" Click="SourceFilter_Click" Tag="documents" />
+                                    <RadioButton GroupName="SourceMediaKind" Content="Audio" Click="SourceFilter_Click" Tag="audio" />
+                                </StackPanel>
+                                <TextBox x:Name="SourceSearchBox" Grid.Column="1" Margin="12,0,0,0" PlaceholderText="Search captions" VerticalAlignment="Center" KeyDown="SourceSearchBox_KeyDown" />
+                                <Button Grid.Column="2" Content="Search" Margin="8,0,0,0" Click="SourceSearch_Click" />
+                            </Grid>
+
+                            <ScrollViewer x:Name="SourceMediaScroll" Grid.Row="3" ViewChanged="SourceMediaScroll_ViewChanged">
+                                <StackPanel>
+                                    <ItemsRepeater x:Name="SourceMediaRepeater">
+                                        <ItemsRepeater.Layout>
+                                            <UniformGridLayout MinItemWidth="220" MinItemHeight="285" />
+                                        </ItemsRepeater.Layout>
+                                        <ItemsRepeater.ItemTemplate>
+                                            <DataTemplate x:DataType="local:SourceMediaItemViewModel">
+                                                <Border Margin="4" Padding="8" CornerRadius="9" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                                    <Grid RowSpacing="6">
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="112" />
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+                                                        <TextBlock Grid.Row="0" Text="{x:Bind AlbumHeader, Mode=OneWay}" Visibility="{x:Bind AlbumHeaderVisibility, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                        <Grid Grid.Row="1" CornerRadius="6" Background="{ThemeResource ControlAltFillColorSecondaryBrush}">
+                                                            <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Visibility="{x:Bind ThumbnailVisibility, Mode=OneWay}" Stretch="UniformToFill" />
+                                                            <FontIcon Glyph="{x:Bind IconGlyph}" Visibility="{x:Bind IconVisibility, Mode=OneWay}" FontSize="38" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                                        </Grid>
+                                                        <StackPanel Grid.Row="2" Spacing="2">
+                                                            <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{x:Bind MetaText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                            <TextBlock Text="{x:Bind DateText}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Row="3" Spacing="2">
+                                                            <TextBlock Text="{x:Bind CaptionPreview}" Visibility="{x:Bind CaptionVisibility}" FontSize="11" TextWrapping="Wrap" MaxHeight="34" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                            <TextBlock Text="{x:Bind BlockedText}" Visibility="{x:Bind BlockedVisibility}" FontSize="11" Foreground="{ThemeResource SystemErrorTextColor}" />
+                                                        </StackPanel>
+                                                        <Grid Grid.Row="4" ColumnSpacing="5">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Button Grid.Column="0" Content="Play" Visibility="{x:Bind PlayVisibility}" Tag="{x:Bind MsgId}" Click="SourceMediaPlay_Click" HorizontalAlignment="Stretch" />
+                                                            <Button Grid.Column="1" Content="Save to Drive" Tag="{x:Bind MsgId}" IsEnabled="{x:Bind CanEncryptedCopy}" Click="SourceMediaSave_Click" HorizontalAlignment="Stretch" />
+                                                        </Grid>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsRepeater.ItemTemplate>
+                                    </ItemsRepeater>
+                                    <StackPanel x:Name="SourceMediaEmptyPanel" Margin="0,42" HorizontalAlignment="Center" Visibility="Collapsed">
+                                        <TextBlock Text="No media matched this view." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <Button x:Name="SourceLoadMoreBtn" Content="Load more" Margin="120,10" Visibility="Collapsed" Click="SourceLoadMore_Click" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
                 </Grid>
 
                 <!-- Page: Trash -->

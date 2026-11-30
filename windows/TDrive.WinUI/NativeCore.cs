@@ -277,6 +277,103 @@ public sealed class NativeCore : IDisposable
     public void RemoveAccount(string id) => Dispatch(new { cmd = "RemoveAccount", id });
     public void SignOut() => Dispatch(new { cmd = "SignOut" });
 
+    public void SourceCandidates() => Dispatch(new { cmd = "SourceCandidates" });
+    public void SourcesList() => Dispatch(new { cmd = "SourcesList" });
+    public void SourceConnect(SourceCandidateDto candidate) => Dispatch(new
+    {
+        cmd = "SourceConnect",
+        kind = candidate.Kind,
+        id = candidate.Id,
+        access_hash = candidate.AccessHash
+    });
+    public void SourceConnectPublic(string input) => Dispatch(new { cmd = "SourceConnectPublic", input });
+    public void SourceDisconnect(SourceConnectionDto source) => Dispatch(new
+    {
+        cmd = "SourceDisconnect",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation
+    });
+    public void SourceGroupSave(string? groupId, string name) => Dispatch(new
+    {
+        cmd = "SourceGroupSave",
+        group_id = groupId,
+        name
+    });
+    public void SourceGroupDelete(string groupId) => Dispatch(new { cmd = "SourceGroupDelete", group_id = groupId });
+    public void SourceMoveGroup(SourceConnectionDto source, string? groupId) => Dispatch(new
+    {
+        cmd = "SourceMoveGroup",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation,
+        group_id = groupId
+    });
+    public void SourceBrowse(
+        SourceConnectionDto source,
+        long offsetId,
+        int limit,
+        string mediaKind,
+        string query,
+        long topicId) => Dispatch(new
+    {
+        cmd = "SourceBrowse",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation,
+        offset_id = offsetId,
+        limit,
+        media_kind = mediaKind,
+        query,
+        topic_id = topicId
+    });
+    public void SourceTopics(
+        SourceConnectionDto source,
+        string query,
+        long offsetDate,
+        long offsetId,
+        long offsetTopic,
+        int limit) => Dispatch(new
+    {
+        cmd = "SourceTopics",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation,
+        query,
+        offset_date = offsetDate,
+        offset_id = offsetId,
+        offset_topic = offsetTopic,
+        limit
+    });
+    public void SourceStream(SourceConnectionDto source, long msgId) => Dispatch(new
+    {
+        cmd = "SourceStream",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation,
+        msg_id = msgId
+    });
+    public void SourceSave(SourceConnectionDto source, long msgId, string parent, string identity) => Dispatch(new
+    {
+        cmd = "SourceSave",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation,
+        msg_id = msgId,
+        parent,
+        identity
+    });
+    public void SourceSaveEncrypted(SourceConnectionDto source, long msgId, string parent, string identity) => Dispatch(new
+    {
+        cmd = "SourceSaveEncrypted",
+        kind = source.Kind,
+        id = source.Id,
+        generation = source.Generation,
+        msg_id = msgId,
+        parent,
+        identity
+    });
+
     public void Dispose()
     {
         if (_disposed) return;

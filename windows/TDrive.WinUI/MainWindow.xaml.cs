@@ -60,6 +60,9 @@ public sealed partial class MainWindow : Window
         UnadoptedListView.ItemsSource = _unadopted;
         AccountsListView.ItemsSource = _accounts;
         TransfersListView.ItemsSource = _transfers;
+        SourceConnectionsListView.ItemsSource = _sourceRows;
+        SourceTopicsListView.ItemsSource = _sourceTopicRows;
+        SourceMediaRepeater.ItemsSource = _sourceMediaItems;
         FavoriteChips.ItemsSource = _favoriteChipItems;
         LoadFolderStyles();
         UpdateSortChrome();
@@ -161,6 +164,7 @@ public sealed partial class MainWindow : Window
     {
         DrivePage.Visibility = tag == "drive" ? Visibility.Visible : Visibility.Collapsed;
         DrivesPage.Visibility = tag == "drives" ? Visibility.Visible : Visibility.Collapsed;
+        SourcesPage.Visibility = tag == "sources" ? Visibility.Visible : Visibility.Collapsed;
         TrashPage.Visibility = tag == "trash" ? Visibility.Visible : Visibility.Collapsed;
         UnadoptedPage.Visibility = tag == "unadopted" ? Visibility.Visible : Visibility.Collapsed;
         AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
@@ -364,6 +368,43 @@ public sealed partial class MainWindow : Window
                     }
                     catch { }
                 }
+                break;
+
+            case "SourceCandidates":
+                HandleSourceCandidates(root);
+                break;
+
+            case "SourcesList":
+                HandleSourcesList(root);
+                break;
+
+            case "SourceConnected":
+                HandleSourceConnected(root);
+                break;
+
+            case "SourceDisconnected":
+                HandleSourceDisconnected(root);
+                break;
+
+            case "SourceOrganization":
+                HandleSourceOrganization(root);
+                break;
+
+            case "SourceMediaPage":
+                HandleSourceMediaPage(root);
+                break;
+
+            case "SourceTopicPage":
+                HandleSourceTopicPage(root);
+                break;
+
+            case "SourceStreamUrl":
+                HandleSourceStreamUrl(root);
+                break;
+
+            case "SourceSaveDone":
+                var savedPath = root.TryGetProperty("path", out var sp) ? sp.GetString() : "";
+                ShowInfo("Saved to Drive", savedPath ?? "The media was copied into the current drive.", InfoBarSeverity.Success);
                 break;
 
             case "DavUrl":
@@ -706,6 +747,10 @@ public sealed partial class MainWindow : Window
             case "drives":
                 _core.ListChannels();
                 SwitchPage("drives");
+                break;
+            case "sources":
+                _core.SourcesList();
+                SwitchPage("sources");
                 break;
             default:
                 SwitchPage(tag);
