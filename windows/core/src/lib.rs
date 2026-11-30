@@ -19,6 +19,13 @@ use tdrive::playback::PlaybackPosition;
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
 use tdrive::sources::{SourceCandidate, SourceConnection, SourceMediaPage, SourceOrganization, SourcePeerKind, SourceTopicPage};
 use tdrive::tg::{self, ChannelInfo, Command, DriveKind, Event, TransferState};
+use tdrive::update_manifest::{
+    load_trust_store, save_trust_store, select_artifact, verify_file_digest, verify_manifest_json,
+};
+use tdrive::update_rollback::{
+    begin_update, default_update_root, evaluate_startup, launch_rollback, mark_startup_success,
+    trust_store_path,
+};
 use tdrive::upload_queue::{UploadBatchFile, UploadBatchState, UploadFileState};
 
 struct CoreRuntime {
@@ -1403,6 +1410,180 @@ impl From<Event> for EventDto {
             },
             Event::SignedOut => Self::SignedOut,
         }
+    }
+}
+
+unsafe fn c_str_arg<'a>(ptr: *const c_char, name: &str) -> Result<&'a str, String> {
+    if ptr.is_null() {
+        return Err(format!("null {name}"));
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .map_err(|e| format!("invalid UTF-8 in {name}: {e}"))
+}
+
+/// Verifies a signed update manifest, persists any authenticated key rotation, and
+/// selects an artifact using a JSON array of preferred kind strings.
+///
+/// # Safety
+/// All pointer arguments must be valid null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tdrive_core_update_verify_manifest(
+    manifest_json: *const c_char,
+    current_version: *const c_char,
+    preferred_kinds_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let manifest_bytes = unsafe { c_str_arg(manifest_json, "manifest json") }?.as_bytes().to_vec();
+        let current = unsafe { c_str_arg(current_version, "current version") }?;
+        let preferred_raw = unsafe { c_str_arg(preferred_kinds_json, "preferred artifact kinds") }?;
+        let preferred: Vec<String> = if preferred_raw.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(preferred_raw)
+                .map_err(|e| format!("invalid preferred artifact kind JSON: {e}"))?
+        };
+        let preferred_refs: Vec<&str> = preferred.iter().map(String::as_str).collect();
+
+        let update_root = default_update_root().map_err(|e| e.to_string())?;
+        let trust_path = trust_store_path(&update_root);
+        let trust = load_trust_store(&trust_path).map_err(|e| e.to_string())?;
+        let verified = verify_manifest_json(&manifest_bytes, &trust).map_err(|e| e.to_string())?;
+        if verified.updated_trust != trust {
+            save_trust_store(&trust_path, &verified.updated_trust).map_err(|e| e.to_string())?;
+        }
+        if !tdrive::updater::is_newer(&verified.manifest.version, current) {
+            return Ok(serde_json::json!({
+                "ok": true,
+                "update": serde_json::Value::Null,
+                "trust_transition": format!("{:?}", verified.transition),
+            }));
+        }
+        let artifact = select_artifact(
+            &verified.manifest,
+            "windows-x86_64",
+            &preferred_refs,
+        )
+        .cloned();
+        Ok(serde_json::json!({
+            "ok": true,
+            "trust_transition": format!("{:?}", verified.transition),
+            "update": {
+                "version": verified.manifest.version,
+                "tag": verified.manifest.tag,
+                "mandatory": verified.manifest.mandatory,
+                "min_version": verified.manifest.min_version,
+                "changelog_url": verified.manifest.changelog_url,
+                "artifact": artifact,
+            },
+        }))
+    })();
+    match result {
+        Ok(value) => into_c_string(value.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Verifies a downloaded artifact's exact size and SHA-256 digest.
+///
+/// # Safety
+/// `path` and `expected_sha256` must be valid null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tdrive_core_update_verify_artifact(
+    path: *const c_char,
+    expected_sha256: *const c_char,
+    expected_size: u64,
+) -> *mut c_char {
+    let result = (|| -> Result<(), String> {
+        let path = PathBuf::from(unsafe { c_str_arg(path, "artifact path") }?);
+        let sha = unsafe { c_str_arg(expected_sha256, "expected sha256") }?;
+        verify_file_digest(&path, expected_size, sha).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(()) => ok_json(),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Copies the current install payload into the rollback staging area and starts a
+/// pending first-run handshake transaction.
+///
+/// # Safety
+/// All pointer arguments must be valid null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tdrive_core_update_begin_rollback(
+    install_dir: *const c_char,
+    current_version: *const c_char,
+    new_version: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let install = PathBuf::from(unsafe { c_str_arg(install_dir, "install dir") }?);
+        let current = unsafe { c_str_arg(current_version, "current version") }?;
+        let new = unsafe { c_str_arg(new_version, "new version") }?;
+        let root = default_update_root().map_err(|e| e.to_string())?;
+        let state = begin_update(&root, &install, current, new).map_err(|e| e.to_string())?;
+        serde_json::to_value(state).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(state) => into_c_string(serde_json::json!({ "ok": true, "state": state }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Evaluates the rollback first-run handshake for the running version.
+///
+/// # Safety
+/// `current_version` must be a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tdrive_core_update_startup_handshake(
+    current_version: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let current = unsafe { c_str_arg(current_version, "current version") }?;
+        let root = default_update_root().map_err(|e| e.to_string())?;
+        let assessment = evaluate_startup(&root, current).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "action": format!("{:?}", assessment.action),
+            "attempt": assessment.attempt,
+            "reason": assessment.reason,
+        }))
+    })();
+    match result {
+        Ok(value) => into_c_string(value.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Marks the running update healthy after the WinUI shell has survived startup.
+///
+/// # Safety
+/// `current_version` must be a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tdrive_core_update_mark_success(current_version: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<bool, String> {
+        let current = unsafe { c_str_arg(current_version, "current version") }?;
+        let root = default_update_root().map_err(|e| e.to_string())?;
+        mark_startup_success(&root, current).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(marked) => into_c_string(serde_json::json!({ "ok": true, "marked": marked }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Launches the detached rollback script. The host process must exit immediately
+/// after receiving `ok` from this function.
+#[unsafe(no_mangle)]
+pub extern "C" fn tdrive_core_update_launch_rollback(pid: u32) -> *mut c_char {
+    let result = default_update_root()
+        .map_err(|e| e.to_string())
+        .and_then(|root| launch_rollback(&root, pid).map_err(|e| e.to_string()));
+    match result {
+        Ok(script) => into_c_string(
+            serde_json::json!({ "ok": true, "script": script.to_string_lossy() }).to_string(),
+        ),
+        Err(e) => err_json(e),
     }
 }
 

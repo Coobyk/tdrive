@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -16,6 +17,12 @@ public sealed class ReleaseAssetInfo
 
     [JsonPropertyName("browser_download_url")]
     public string DownloadUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("sha256")]
+    public string Sha256 { get; set; } = string.Empty;
+
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = string.Empty;
 }
 
 public sealed class ReleaseUpdateInfo
@@ -26,12 +33,16 @@ public sealed class ReleaseUpdateInfo
     public string ReleaseNotes { get; init; } = string.Empty;
     public ReleaseAssetInfo? Asset { get; init; }
     public bool IsInstalledMode { get; init; }
+    public bool Mandatory { get; init; }
+    public string? MinVersion { get; init; }
+    public string? ChangelogUrl { get; init; }
 }
 
 public static class AutoUpdater
 {
     private const string LatestReleaseUrl = "https://api.github.com/repos/Coobyk/tdrive/releases/latest";
     private const string AllowedDownloadPrefix = "https://github.com/Coobyk/tdrive/releases/download/";
+    private const string SignedManifestAssetName = "tdrive-update-manifest.json";
 
     private static readonly HttpClient Http = CreateClient();
 
@@ -73,6 +84,30 @@ public static class AutoUpdater
         return Version.TryParse(clean, out version!);
     }
 
+    private static string[] PreferredArtifactKinds()
+    {
+        var installed = IsInstalledCopy();
+        var isMsi = IsMsiInstall();
+        if (isMsi)
+        {
+            return ["winui-msi", "winui-setup"];
+        }
+        if (installed)
+        {
+            return ["winui-setup", "winui-msi"];
+        }
+        return ["winui-portable", "winui-setup", "winui-msi"];
+    }
+
+    private static string RequiredString(JsonElement obj, string property)
+    {
+        if (!obj.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidOperationException($"Signed update manifest response is missing {property}.");
+        }
+        return value.GetString() ?? string.Empty;
+    }
+
     public static async Task<ReleaseUpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
     {
         using var resp = await Http.GetAsync(LatestReleaseUrl, ct);
@@ -93,27 +128,64 @@ public static class AutoUpdater
         var assets = root.TryGetProperty("assets", out var a)
             ? (JsonSerializer.Deserialize<List<ReleaseAssetInfo>>(a.GetRawText()) ?? [])
             : [];
+        var manifestAsset = assets.FirstOrDefault(x => x.Name == SignedManifestAssetName)
+            ?? throw new InvalidOperationException("The newer release has no signed update manifest; automatic update is refused.");
+        if (!manifestAsset.DownloadUrl.StartsWith(AllowedDownloadPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Refusing untrusted manifest URL: {manifestAsset.DownloadUrl}");
+        }
 
-        var installed = IsInstalledCopy();
-        var isMsi = IsMsiInstall();
-        ReleaseAssetInfo? asset = isMsi
-            ? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
-              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            : installed
-            ? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
-            : assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-portable-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-setup-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-              ?? assets.FirstOrDefault(x => x.Name.StartsWith("tdrive-windows-x86_64-winui-", StringComparison.OrdinalIgnoreCase) && x.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+        var manifestBytes = await Http.GetByteArrayAsync(manifestAsset.DownloadUrl, ct);
+        var manifestJson = Encoding.UTF8.GetString(manifestBytes);
+        var verified = NativeCore.UpdateVerifyManifest(manifestJson, CurrentVersion(), PreferredArtifactKinds());
+        if (!verified.Ok || verified.Json is null)
+        {
+            throw new InvalidOperationException(verified.Error ?? "Signed update manifest verification failed.");
+        }
+
+        using var verifiedDoc = JsonDocument.Parse(verified.Json);
+        var verifiedRoot = verifiedDoc.RootElement;
+        if (!verifiedRoot.TryGetProperty("update", out var updateEl) || updateEl.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var version = RequiredString(updateEl, "version");
+        var manifestTag = RequiredString(updateEl, "tag");
+        if (!string.Equals(version, latestVer, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(manifestTag, tag, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The signed update manifest does not match the latest GitHub release.");
+        }
+
+        ReleaseAssetInfo? artifact = null;
+        if (updateEl.TryGetProperty("artifact", out var artifactEl) && artifactEl.ValueKind == JsonValueKind.Object)
+        {
+            artifact = new ReleaseAssetInfo
+            {
+                Name = RequiredString(artifactEl, "name"),
+                DownloadUrl = RequiredString(artifactEl, "url"),
+                Sha256 = RequiredString(artifactEl, "sha256"),
+                Kind = RequiredString(artifactEl, "kind"),
+                Size = artifactEl.TryGetProperty("size", out var sizeEl) && sizeEl.TryGetInt64(out var size) ? size : 0,
+            };
+            if (!artifact.DownloadUrl.StartsWith(AllowedDownloadPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Refusing untrusted download URL in signed manifest: {artifact.DownloadUrl}");
+            }
+        }
 
         return new ReleaseUpdateInfo
         {
-            Version = latestVer,
-            TagName = tag,
+            Version = version,
+            TagName = manifestTag,
             HtmlUrl = htmlUrl,
             ReleaseNotes = body,
-            Asset = asset,
-            IsInstalledMode = installed
+            Asset = artifact,
+            IsInstalledMode = IsInstalledCopy(),
+            Mandatory = updateEl.TryGetProperty("mandatory", out var mandatoryEl) && mandatoryEl.GetBoolean(),
+            MinVersion = updateEl.TryGetProperty("min_version", out var minEl) && minEl.ValueKind == JsonValueKind.String ? minEl.GetString() : null,
+            ChangelogUrl = updateEl.TryGetProperty("changelog_url", out var changelogEl) && changelogEl.ValueKind == JsonValueKind.String ? changelogEl.GetString() : null,
         };
     }
 
@@ -124,11 +196,15 @@ public static class AutoUpdater
     {
         if (update.Asset is null)
         {
-            throw new InvalidOperationException("No Windows WinUI 3 asset was attached to this release.");
+            throw new InvalidOperationException("No Windows WinUI 3 artifact was selected by the signed update manifest.");
         }
         if (!update.Asset.DownloadUrl.StartsWith(AllowedDownloadPrefix, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Refusing untrusted download URL: {update.Asset.DownloadUrl}");
+        }
+        if (string.IsNullOrWhiteSpace(update.Asset.Sha256) || update.Asset.Size <= 0)
+        {
+            throw new InvalidOperationException("The signed update manifest did not provide a valid artifact digest and size.");
         }
 
         var dir = Path.Combine(Path.GetTempPath(), "tdrive-winui-update");
@@ -156,11 +232,11 @@ public static class AutoUpdater
             }
         }
 
-        var actualSize = new FileInfo(destPath).Length;
-        if (update.Asset.Size > 0 && actualSize != update.Asset.Size)
+        var verified = NativeCore.UpdateVerifyArtifact(destPath, update.Asset.Sha256, update.Asset.Size);
+        if (!verified.Ok)
         {
             File.Delete(destPath);
-            throw new InvalidOperationException($"Download size mismatch: expected {update.Asset.Size} bytes, got {actualSize}.");
+            throw new InvalidOperationException($"Downloaded update failed verification: {verified.Error ?? "digest mismatch"}");
         }
 
         return destPath;
@@ -179,6 +255,17 @@ public static class AutoUpdater
         var scriptDir = Path.Combine(Path.GetTempPath(), "tdrive-winui-update");
         Directory.CreateDirectory(scriptDir);
         var scriptPath = Path.Combine(scriptDir, $"apply-update-{pid}.ps1");
+
+        var replacementInstaller = update.IsInstalledMode
+            && !downloadedPath.Contains("-portable-", StringComparison.OrdinalIgnoreCase);
+        if (replacementInstaller)
+        {
+            var rollback = NativeCore.UpdateBeginRollback(appDir, CurrentVersion(), update.Version);
+            if (!rollback.Ok)
+            {
+                throw new InvalidOperationException($"Could not prepare rollback backup; update was not started: {rollback.Error}");
+            }
+        }
 
         string script;
         if (downloadedPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))

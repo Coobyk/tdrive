@@ -226,6 +226,16 @@ fn default_install_dir(dir_name: &str) -> PathBuf {
     base.join("Programs").join(dir_name)
 }
 
+fn sibling_install_dir(path: &Path, suffix: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("TDrive WinUI");
+    path.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{name}{suffix}"))
+}
+
 fn start_menu_dir(shortcut_name: &str) -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from)?;
     Some(
@@ -387,15 +397,27 @@ fn perform_install(state: &Arc<Mutex<SharedState>>, hwnd: Option<HWND>) -> Resul
     };
 
     notify(0.05, "Preparing installation directory…".into());
-    fs::create_dir_all(&install_dir)
-        .map_err(|e| format!("Cannot create {}: {e}", install_dir.display()))?;
+    if let Some(parent) = install_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    }
+    let staging_dir = sibling_install_dir(&install_dir, ".installing");
+    let replaced_dir = sibling_install_dir(&install_dir, ".replaced");
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    if replaced_dir.exists() {
+        let _ = fs::remove_dir_all(&replaced_dir);
+    }
+    fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Cannot create {}: {e}", staging_dir.display()))?;
 
     let mut last_pct = 0usize;
-    extract_bundle(&exe_path, &bundle, &install_dir, |done, total, rel| {
+    extract_bundle(&exe_path, &bundle, &staging_dir, |done, total, rel| {
         let pct = (done * 100) / total.max(1);
         if pct != last_pct || done == total {
             last_pct = pct;
-            let frac = 0.08 + 0.77 * (done as f32 / total.max(1) as f32);
+            let frac = 0.08 + 0.74 * (done as f32 / total.max(1) as f32);
             let short = Path::new(rel)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -405,9 +427,9 @@ fn perform_install(state: &Arc<Mutex<SharedState>>, hwnd: Option<HWND>) -> Resul
     })
     .map_err(|e| format!("Extraction failed: {e}"))?;
 
-    notify(0.88, "Installing uninstaller…".into());
-    let uninstaller_exe = install_dir.join("Uninstall.exe");
-    copy_stub_as_uninstaller(&exe_path, bundle.payload_offset, &uninstaller_exe)
+    notify(0.85, "Installing uninstaller…".into());
+    let staging_uninstaller_exe = staging_dir.join("Uninstall.exe");
+    copy_stub_as_uninstaller(&exe_path, bundle.payload_offset, &staging_uninstaller_exe)
         .map_err(|e| format!("Failed to write Uninstall.exe: {e}"))?;
 
     let meta = UninstallMeta {
@@ -418,11 +440,31 @@ fn perform_install(state: &Arc<Mutex<SharedState>>, hwnd: Option<HWND>) -> Resul
         uninstall_key: bundle.manifest.uninstall_key.clone(),
     };
     let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
-    fs::write(install_dir.join("uninstall-meta.json"), meta_json)
+    fs::write(staging_dir.join("uninstall-meta.json"), meta_json)
         .map_err(|e| format!("Failed to write uninstall metadata: {e}"))?;
+
+    notify(0.89, "Finalizing installation atomically…".into());
+    let had_existing_install = install_dir.exists();
+    if had_existing_install {
+        fs::rename(&install_dir, &replaced_dir).map_err(|e| {
+            format!(
+                "Failed to move existing installation aside for atomic update: {e}"
+            )
+        })?;
+    }
+    if let Err(e) = fs::rename(&staging_dir, &install_dir) {
+        if had_existing_install && replaced_dir.exists() {
+            let _ = fs::rename(&replaced_dir, &install_dir);
+        }
+        return Err(format!("Failed to activate new installation: {e}"));
+    }
+    if replaced_dir.exists() {
+        let _ = fs::remove_dir_all(&replaced_dir);
+    }
 
     notify(0.93, "Creating shortcuts…".into());
     let entry_exe = install_dir.join(&bundle.manifest.entry_exe);
+    let uninstaller_exe = install_dir.join("Uninstall.exe");
     if let Some(sm_dir) = start_menu_dir(&bundle.manifest.shortcut_name) {
         let _ = create_shortcut(
             &sm_dir.join(format!("{}.lnk", bundle.manifest.shortcut_name)),

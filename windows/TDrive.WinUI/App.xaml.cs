@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.UI.Xaml;
 
 namespace TDrive.WinUI;
@@ -31,7 +32,45 @@ public partial class App : Application
             }
         }
 
+        var beginAttempt = false;
+        var handshake = NativeCore.UpdateStartupHandshake(AutoUpdater.CurrentVersion());
+        if (handshake.Ok && handshake.Json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(handshake.Json);
+                var action = doc.RootElement.TryGetProperty("action", out var actionEl)
+                    ? actionEl.GetString()
+                    : null;
+                if (action == "RollbackRequired")
+                {
+                    NativeCore.UpdateLaunchRollback(Environment.ProcessId);
+                    return;
+                }
+                beginAttempt = action == "BeginAttempt";
+            }
+            catch
+            {
+            }
+        }
+
         _window = new MainWindow();
         _window.Activate();
+        if (beginAttempt)
+        {
+            _ = MarkUpdateHealthyAfterStartupAsync();
+        }
+    }
+
+    private static async Task MarkUpdateHealthyAfterStartupAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            NativeCore.UpdateMarkSuccess(AutoUpdater.CurrentVersion());
+        }
+        catch
+        {
+        }
     }
 }

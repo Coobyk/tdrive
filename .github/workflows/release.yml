@@ -265,6 +265,30 @@ jobs:
         with:
           pattern: tdrive-*
           merge-multiple: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build update manifest signer
+        run: cargo build --release --locked --no-default-features --bin tdrive-update-manifest
+      - name: Generate signed update manifest
+        env:
+          TDRIVE_UPDATE_SIGNING_KEY: ${{ secrets.TDRIVE_UPDATE_SIGNING_KEY }}
+          TDRIVE_UPDATE_NEXT_PUBLIC_KEY: ${{ vars.TDRIVE_UPDATE_NEXT_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TDRIVE_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::TDRIVE_UPDATE_SIGNING_KEY is not configured. See packaging/UPDATE_SIGNING.md."
+            exit 1
+          fi
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${{ needs.prepare.outputs.ver }}"
+          bash packaging/sign-update-manifest.sh \
+            --version "$VER" \
+            --tag "$TAG" \
+            --artifacts-dir . \
+            --out tdrive-update-manifest.json \
+            --tool target/release/tdrive-update-manifest \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/$TAG" \
+            --changelog-url "https://github.com/${{ github.repository }}/releases/tag/$TAG"
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
