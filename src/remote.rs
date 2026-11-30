@@ -8,6 +8,7 @@
 //! on the drive it started on.
 
 use crate::crypto::{self, MASTER_KEY_LEN};
+use crate::journal::{TELEGRAM_CHUNK_BYTES, TelegramUploadSession, UploadChunkReceipt};
 use crate::project::Namespace;
 use anyhow::{Context, Result};
 use grammers_client::Client;
@@ -257,6 +258,225 @@ async fn recover_msg_id(client: &Client, peer: PeerRef, header: &str) -> i64 {
 /// Chunks are read per-part via seek+take on one `tokio::fs::File` per
 /// worker — the drive's resumable-part boundary (offset) is preserved
 /// so TDX1 parts map 1:1 onto Telegram files as before.
+
+pub type UploadIoFuture<T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>;
+pub type SavePartHook = Arc<dyn Fn(i32, Vec<u8>) -> UploadIoFuture<bool> + Send + Sync>;
+pub type CheckpointHook = Arc<dyn Fn(UploadChunkReceipt) -> UploadIoFuture<()> + Send + Sync>;
+
+const BIG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// MD5 required by Telegram's small-file `InputFile` constructor.
+async fn md5_file_range(path: &std::path::Path, offset: u64, size: u64) -> Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut f = tokio::fs::File::open(path).await?;
+    f.seek(std::io::SeekFrom::Start(offset)).await?;
+    let mut take = f.take(size);
+    let mut ctx = md5::Context::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = take.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        ctx.consume(&buf[..n]);
+    }
+    Ok(format!("{:x}", ctx.finalize()))
+}
+
+/// Create a fresh Telegram upload session for `[offset, offset + size)`.
+/// The returned id/md5 must be journaled before the first chunk is sent;
+/// chunk receipts are meaningless without them after a restart.
+pub async fn new_upload_session(
+    path: &std::path::Path,
+    offset: u64,
+    size: u64,
+) -> Result<TelegramUploadSession> {
+    let big = size > BIG_FILE_BYTES;
+    let md5_checksum = if big {
+        String::new()
+    } else {
+        md5_file_range(path, offset, size).await?
+    };
+    Ok(TelegramUploadSession::new(
+        rand::random(),
+        size as i64,
+        big,
+        md5_checksum,
+    ))
+}
+
+/// Upload every missing chunk in `session` through caller-supplied I/O
+/// hooks. This is the testable core of the resumable uploader: `save_part`
+/// is the network operation, while `checkpoint` is awaited only after the
+/// server accepts a chunk and must durably record that receipt before the
+/// uploader advances. Already accepted indexes are skipped exactly, so a
+/// resume starts at the first missing 512 KiB chunk rather than at zero.
+pub async fn upload_chunked(
+    path: &std::path::Path,
+    offset: u64,
+    session: &TelegramUploadSession,
+    workers: usize,
+    progress: impl Fn(i64) + Send + Sync + 'static,
+    checkpoint: CheckpointHook,
+    save_part: SavePartHook,
+    cancel: Option<tokio_util::sync::CancellationToken>,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let total_parts = session.total_parts;
+    anyhow::ensure!(total_parts > 0, "empty upload session");
+    anyhow::ensure!(
+        session.size >= 0 && session.size as u64 % u64::MAX == session.size as u64,
+        "invalid upload session size"
+    );
+    let accepted = session.accepted_indexes();
+    for receipt in &session.accepted {
+        anyhow::ensure!(
+            receipt.offset == session.expected_offset(receipt.index)
+                && receipt.len == session.expected_len(receipt.index),
+            "corrupt upload chunk receipt {}",
+            receipt.index
+        );
+    }
+    if accepted.len() == total_parts as usize {
+        progress(session.size);
+        return Ok(());
+    }
+
+    let next = Arc::new(AtomicU32::new(0));
+    let sent = Arc::new(AtomicI64::new(session.accepted_bytes()));
+    let progress = Arc::new(progress);
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..workers.max(1).min(total_parts as usize) {
+        let path = path.to_path_buf();
+        let session = session.clone();
+        let (next, sent, progress) = (next.clone(), sent.clone(), progress.clone());
+        let (checkpoint, save_part) = (checkpoint.clone(), save_part.clone());
+        let accepted = accepted.clone();
+        let token = cancel.clone();
+        set.spawn(async move {
+            let mut file = tokio::fs::File::open(&path).await?;
+            loop {
+                if token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                    anyhow::bail!("upload cancelled");
+                }
+                let part = next.fetch_add(1, Ordering::Relaxed) as i32;
+                if part >= total_parts {
+                    return Ok(());
+                }
+                if accepted.contains(&part) {
+                    continue;
+                }
+                let pos = offset + part as u64 * TELEGRAM_CHUNK_BYTES as u64;
+                let len = session.expected_len(part);
+                anyhow::ensure!(len > 0, "invalid upload chunk {part}");
+                file.seek(std::io::SeekFrom::Start(pos)).await?;
+                let mut bytes = vec![0u8; len as usize];
+                file.read_exact(&mut bytes).await?;
+                let receipt = session.receipt_for(part, &bytes)?;
+                if !save_part(part, bytes).await? {
+                    anyhow::bail!("server failed to store uploaded part {part}");
+                }
+                checkpoint(receipt).await?;
+                progress(sent.fetch_add(len, Ordering::Relaxed) + len);
+            }
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res??;
+    }
+    Ok(())
+}
+
+/// Upload `session`'s missing chunks to Telegram and return the `Uploaded`
+/// handle `send_message` consumes. The caller owns journaling: create the
+/// session and persist it before calling this, and persist every checkpoint
+/// in the supplied hook before allowing it to resolve.
+pub async fn upload_file_session(
+    client: &Client,
+    path: &std::path::Path,
+    offset: u64,
+    name: String,
+    workers: usize,
+    session: &TelegramUploadSession,
+    progress: impl Fn(i64) + Send + Sync + 'static,
+    checkpoint: CheckpointHook,
+    cancel: Option<tokio_util::sync::CancellationToken>,
+) -> Result<grammers_client::media::Uploaded> {
+    use grammers_client::tl;
+
+    let client_for_save = client.clone();
+    let big = session.big;
+    let total_parts = session.total_parts;
+    let file_id = session.file_id;
+    let save_part: SavePartHook = Arc::new(move |part, bytes| {
+        let client = client_for_save.clone();
+        Box::pin(async move {
+            // tdesktop's uploader spaces part requests ~250ms apart per
+            // session (kUploadRequestInterval) — the rate cap that keeps
+            // saveFilePart out of the flood limiter.
+            let t0 = std::time::Instant::now();
+            let ok: bool = if big {
+                client
+                    .invoke(&tl::functions::upload::SaveBigFilePart {
+                        file_id,
+                        file_part: part,
+                        file_total_parts: total_parts,
+                        bytes,
+                    })
+                    .await?
+            } else {
+                client
+                    .invoke(&tl::functions::upload::SaveFilePart {
+                        file_id,
+                        file_part: part,
+                        bytes,
+                    })
+                    .await?
+            };
+            let rest = std::time::Duration::from_millis(250).saturating_sub(t0.elapsed());
+            if !rest.is_zero() {
+                tokio::time::sleep(rest).await;
+            }
+            Ok(ok)
+        })
+    });
+    upload_chunked(
+        path,
+        offset,
+        session,
+        workers,
+        progress,
+        checkpoint,
+        save_part,
+        cancel,
+    )
+    .await?;
+
+    let raw: tl::enums::InputFile = if session.big {
+        tl::types::InputFileBig {
+            id: session.file_id,
+            parts: session.total_parts,
+            name,
+        }
+        .into()
+    } else {
+        tl::types::InputFile {
+            id: session.file_id,
+            parts: session.total_parts,
+            name,
+            md5_checksum: session.md5_checksum.clone(),
+        }
+        .into()
+    };
+    Ok(grammers_client::media::Uploaded::from_raw(raw))
+}
+
+/// Compatibility wrapper for one-shot uploads: fresh session, no durable
+/// checkpoints. Resumable transfer code uses `new_upload_session` +
+/// `upload_file_session` directly.
 pub async fn upload_parallel(
     client: &Client,
     path: &std::path::Path,
@@ -266,108 +486,131 @@ pub async fn upload_parallel(
     workers: usize,
     progress: impl Fn(i64) + Send + Sync + 'static,
 ) -> Result<grammers_client::media::Uploaded> {
-    use grammers_client::tl;
-    use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let session = new_upload_session(path, offset, size).await?;
+    let checkpoint: CheckpointHook = Arc::new(|_| Box::pin(async { Ok(()) }));
+    upload_file_session(
+        client,
+        path,
+        offset,
+        name,
+        workers,
+        &session,
+        progress,
+        checkpoint,
+        None,
+    )
+    .await
+}
 
-    const BIG: u64 = 10 * 1024 * 1024;
-    let chunk = BODY_CHUNK as u64;
-    let total_parts = ((size + chunk - 1) / chunk) as i32;
-    let file_id: i64 = rand::random();
-    let big = size > BIG;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    // Small files need an md5 in the final InputFile — compute it
-    // upfront; a local read pass is free next to network RTTs.
-    let md5_checksum = if big {
-        String::new()
-    } else {
-        let mut f = tokio::fs::File::open(path).await?;
-        f.seek(std::io::SeekFrom::Start(offset)).await?;
-        let mut take = f.take(size);
-        let mut ctx = md5::Context::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = take.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            ctx.consume(&buf[..n]);
-        }
-        format!("{:x}", ctx.finalize())
-    };
+    fn noop_checkpoint() -> CheckpointHook {
+        Arc::new(|_| Box::pin(async { Ok(()) }))
+    }
 
-    let next = Arc::new(AtomicU32::new(0));
-    let sent = Arc::new(AtomicI64::new(0));
-    let progress = Arc::new(progress);
-    let mut set = tokio::task::JoinSet::new();
-    for _ in 0..workers.max(1).min(total_parts.max(1) as usize) {
-        let client = client.clone();
-        let path = path.to_path_buf();
-        let (next, sent, progress) = (next.clone(), sent.clone(), progress.clone());
-        set.spawn(async move {
-            let mut file = tokio::fs::File::open(&path).await?;
-            loop {
-                // tdesktop's uploader spaces part requests ~250ms apart
-                // per session (kUploadRequestInterval) — the rate cap
-                // that keeps saveFilePart out of the flood limiter.
-                let t0 = std::time::Instant::now();
-                let part = next.fetch_add(1, Ordering::Relaxed) as i32;
-                if part >= total_parts {
-                    return Ok(());
-                }
-                let pos = offset + part as u64 * chunk;
-                let len = ((size - part as u64 * chunk).min(chunk)) as usize;
-                file.seek(std::io::SeekFrom::Start(pos)).await?;
-                let mut bytes = vec![0u8; len];
-                file.read_exact(&mut bytes).await?;
-                let ok: bool = if big {
-                    client
-                        .invoke(&tl::functions::upload::SaveBigFilePart {
-                            file_id,
-                            file_part: part,
-                            file_total_parts: total_parts,
-                            bytes,
-                        })
-                        .await?
-                } else {
-                    client
-                        .invoke(&tl::functions::upload::SaveFilePart {
-                            file_id,
-                            file_part: part,
-                            bytes,
-                        })
-                        .await?
-                };
-                if !ok {
-                    anyhow::bail!("server failed to store uploaded part {part}");
-                }
-                progress(sent.fetch_add(len as i64, Ordering::Relaxed) + len as i64);
-                let rest = std::time::Duration::from_millis(250)
-                    .saturating_sub(t0.elapsed());
-                if !rest.is_zero() {
-                    tokio::time::sleep(rest).await;
-                }
-            }
+    #[tokio::test]
+    async fn chunked_upload_resumes_only_missing_parts() {
+        let dir = std::env::temp_dir().join(format!("upload-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("body.bin");
+        let size = TELEGRAM_CHUNK_BYTES + 137;
+        let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let session = TelegramUploadSession::new(77, size, false, "md5".into());
+        let fail = Arc::new(AtomicBool::new(true));
+        let checkpoints = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cp = checkpoints.clone();
+        let checkpoint: CheckpointHook = Arc::new(move |receipt| {
+            let cp = cp.clone();
+            Box::pin(async move {
+                cp.lock().unwrap().push(receipt);
+                Ok(())
+            })
         });
+        let fail_save = fail.clone();
+        let save: SavePartHook = Arc::new(move |part, _bytes| {
+            let fail = fail_save.clone();
+            Box::pin(async move {
+                if part == 1 && fail.swap(false, Ordering::SeqCst) {
+                    anyhow::bail!("injected network failure");
+                }
+                Ok(true)
+            })
+        });
+        let progress_values = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pv = progress_values.clone();
+        let err = upload_chunked(
+            &path,
+            0,
+            &session,
+            1,
+            move |sent| pv.lock().unwrap().push(sent),
+            checkpoint,
+            save,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("injected"));
+        let first_receipts = checkpoints.lock().unwrap().clone();
+        assert_eq!(first_receipts.len(), 1);
+        assert_eq!(first_receipts[0].index, 0);
+
+        let mut resumed = TelegramUploadSession::new(77, size, false, "md5".into());
+        assert!(resumed.record(first_receipts[0].clone()));
+        let verification = resumed.verify_accepted(&path, 0).unwrap();
+        assert_eq!(verification.verified, 1);
+        assert_eq!(verification.dropped, 0);
+
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls2 = calls.clone();
+        let save: SavePartHook = Arc::new(move |part, bytes| {
+            let calls = calls2.clone();
+            Box::pin(async move {
+                calls.lock().unwrap().push((part, bytes.len()));
+                Ok(true)
+            })
+        });
+        let pv = progress_values.clone();
+        upload_chunked(
+            &path,
+            0,
+            &resumed,
+            1,
+            move |sent| pv.lock().unwrap().push(sent),
+            noop_checkpoint(),
+            save,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &[(1, (TELEGRAM_CHUNK_BYTES + 137 - TELEGRAM_CHUNK_BYTES) as usize)]
+        );
+        assert_eq!(*progress_values.lock().unwrap().last().unwrap(), size);
+        std::fs::remove_dir_all(&dir).ok();
     }
-    while let Some(res) = set.join_next().await {
-        res??;
+
+    #[tokio::test]
+    async fn chunked_upload_checkpoint_failure_stops_progress() {
+        let dir = std::env::temp_dir().join(format!("upload-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("body.bin");
+        std::fs::write(&path, vec![1u8; 1024]).unwrap();
+        let session = TelegramUploadSession::new(78, 1024, false, "md5".into());
+        let checkpoint: CheckpointHook = Arc::new(|_| {
+            Box::pin(async { anyhow::bail!("journal write failed") })
+        });
+        let save: SavePartHook = Arc::new(|_, _| Box::pin(async { Ok(true) }));
+        let err = upload_chunked(&path, 0, &session, 1, |_| {}, checkpoint, save, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("journal write failed"));
+        std::fs::remove_dir_all(&dir).ok();
     }
-    let raw: tl::enums::InputFile = if big {
-        tl::types::InputFileBig {
-            id: file_id,
-            parts: total_parts,
-            name,
-        }
-        .into()
-    } else {
-        tl::types::InputFile {
-            id: file_id,
-            parts: total_parts,
-            name,
-            md5_checksum,
-        }
-        .into()
-    };
-    Ok(grammers_client::media::Uploaded::from_raw(raw))
 }

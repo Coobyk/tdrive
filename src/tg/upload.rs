@@ -97,6 +97,8 @@ impl Worker {
         key: String,
     ) -> Result<()> {
         let plaintext_size = std::fs::metadata(&path).context("stat upload")?.len() as i64;
+        let (source_size, source_mtime_secs, source_mtime_nanos) =
+            crate::journal::source_identity(&path);
         // TDrive rejects empty plaintext only when unencrypted — the TDE1
         // header makes the stored ciphertext non-empty.
         if plaintext_size == 0 && self.master_key.lock().unwrap().is_none() {
@@ -152,6 +154,7 @@ impl Worker {
                         index: i as i32,
                         msg_id: None,
                         size: (size - start).min(MAX_PART_BYTES),
+                        session: None,
                     }
                 })
                 .collect();
@@ -164,8 +167,16 @@ impl Worker {
                 parent,
                 stored_size: size,
                 plaintext_size,
+                source_size,
+                source_mtime_secs,
+                source_mtime_nanos,
                 encrypted,
+                enc_salt_b64: String::new(),
+                enc_header_b64: String::new(),
+                paused: false,
+                batch_id: String::new(),
                 parts,
+                single_session: None,
                 manifest_msg_id: None,
                 started_at: ops::unix_now(),
             };
@@ -436,6 +447,7 @@ impl Worker {
             size,
             encrypted,
             plaintext_size,
+            id.strip_prefix("up:").unwrap_or(id),
         ));
         let msg = ctx
             .remote

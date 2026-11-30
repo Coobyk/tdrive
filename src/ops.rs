@@ -146,6 +146,7 @@ pub fn file_upload(
     size: i64,
     encrypted: bool,
     plaintext_size: i64,
+    upload_uuid: impl Into<String>,
 ) -> Op {
     Op {
         op_type: known(OpType::FileUpload),
@@ -155,6 +156,7 @@ pub fn file_upload(
         file_upload_time: unix_now(),
         encrypted,
         plaintext_size: if encrypted { plaintext_size } else { 0 },
+        upload_uuid: upload_uuid.into(),
         ..Default::default()
     }
 }
