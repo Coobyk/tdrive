@@ -79,7 +79,15 @@ impl Worker {
     ) -> Result<()> {
         let src = source.clone();
         let (jpeg, w, h) = tokio::task::spawn_blocking(move || {
-            let img = image::open(&src).context("decode")?;
+            // Guess the format from magic bytes, not the file name: backup
+            // staging strips extensions (`<key>.bin`), so extension-based
+            // detection always fails there.
+            let img = image::ImageReader::open(&src)
+                .context("decode open")?
+                .with_guessed_format()
+                .context("decode format")?
+                .decode()
+                .context("decode")?;
             let t = img.thumbnail(edge, edge);
             let mut cur = std::io::Cursor::new(Vec::new());
             t.write_to(&mut cur, image::ImageFormat::Jpeg)

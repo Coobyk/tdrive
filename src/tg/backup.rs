@@ -181,6 +181,12 @@ struct StagedAsset {
     _bytes_permit: tokio::sync::OwnedSemaphorePermit,
 }
 
+impl Drop for StagedAsset {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 impl Worker {
     /// Load this drive's ledger and quarantine rows that were in flight when
     /// the previous process died. The file itself is account+drive scoped.
@@ -875,12 +881,6 @@ impl Worker {
         let staged = Self::stage_backup_asset(ctx, job).await?;
         let result = Self::upload_staged_backup(ctx, job, &staged.path, &parent).await;
         drop(staged);
-        let _ = std::fs::remove_file(
-            config::staging_dir()
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join("photo-backup")
-                .join(format!("{}.bin", job.key)),
-        );
         result
     }
 
@@ -966,7 +966,12 @@ impl Worker {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| BackupFailure::ordinary(short_error(e)))?;
-        let dest = dir.join(format!("{}.bin", job.key));
+        let ext = std::path::Path::new(&job.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("bin");
+        let dest = dir.join(format!("{}.{ext}", job.key));
         copy_snapshot(job, &dest, &ctx.token).await?;
         Ok(StagedAsset {
             path: dest,
