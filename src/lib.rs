@@ -1,5 +1,6 @@
 #[cfg(feature = "gui")]
 mod assets;
+pub mod archive;
 mod cli;
 pub mod config;
 mod crypto;

@@ -662,6 +662,41 @@ impl Root {
                     .detach();
                 }
             }
+            Event::ImportProgress(u) => {
+                self.status = match u.active_file {
+                    Some(file) => format!(
+                        "importing {}/{} files — {file}",
+                        u.completed_files, u.total_files
+                    ),
+                    None => format!(
+                        "importing {}/{} files",
+                        u.completed_files, u.total_files
+                    ),
+                };
+            }
+            Event::ImportFinished(s) => {
+                self.status = if s.error_count == 0 {
+                    format!(
+                        "import finished — {} files, {} folders",
+                        s.files_uploaded, s.folders_created
+                    )
+                } else {
+                    format!(
+                        "import finished with {} errors — {} of {} files uploaded",
+                        s.error_count,
+                        s.files_uploaded,
+                        s.files_uploaded + s.files_failed + s.files_skipped + s.files_unattempted
+                    )
+                };
+            }
+            Event::ImportPlan { plan, .. } => {
+                self.status = format!(
+                    "import plan — {} files, {} folders, {} collisions",
+                    plan.files,
+                    plan.folders,
+                    plan.collisions.folder_collisions + plan.collisions.file_collisions
+                );
+            }
             Event::VaultState {
                 configured,
                 unlocked,

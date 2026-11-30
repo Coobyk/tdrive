@@ -10,6 +10,10 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tdrive::archive::{
+    ArchiveImportMode, FileCollisionPolicy, FolderCollisionPolicy, ImportCompletionStatus,
+    ImportFailure, ImportPhase, ImportPlan,
+};
 use tdrive::config::{self, AppConfig, InstanceLock};
 use tdrive::playback::PlaybackPosition;
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
@@ -221,6 +225,72 @@ impl From<&UnadoptedEntry> for UnadoptedDto {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveImportModeDto {
+    UploadAsIs,
+    Extract,
+}
+
+impl Default for ArchiveImportModeDto {
+    fn default() -> Self {
+        Self::Extract
+    }
+}
+
+impl From<ArchiveImportModeDto> for ArchiveImportMode {
+    fn from(mode: ArchiveImportModeDto) -> Self {
+        match mode {
+            ArchiveImportModeDto::UploadAsIs => Self::UploadAsIs,
+            ArchiveImportModeDto::Extract => Self::Extract,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderCollisionPolicyDto {
+    Numbered,
+    Merge,
+}
+
+impl Default for FolderCollisionPolicyDto {
+    fn default() -> Self {
+        Self::Numbered
+    }
+}
+
+impl From<FolderCollisionPolicyDto> for FolderCollisionPolicy {
+    fn from(policy: FolderCollisionPolicyDto) -> Self {
+        match policy {
+            FolderCollisionPolicyDto::Numbered => Self::Numbered,
+            FolderCollisionPolicyDto::Merge => Self::Merge,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileCollisionPolicyDto {
+    Skip,
+    KeepBoth,
+}
+
+impl Default for FileCollisionPolicyDto {
+    fn default() -> Self {
+        Self::KeepBoth
+    }
+}
+
+impl From<FileCollisionPolicyDto> for FileCollisionPolicy {
+    fn from(policy: FileCollisionPolicyDto) -> Self {
+        match policy {
+            FileCollisionPolicyDto::Skip => Self::Skip,
+            FileCollisionPolicyDto::KeepBoth => Self::KeepBoth,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd")]
 pub enum CommandDto {
@@ -273,6 +343,22 @@ pub enum CommandDto {
         parent: String,
         #[serde(default)]
         password: Option<String>,
+    },
+    ImportArchive {
+        path: String,
+        parent: String,
+        #[serde(default)]
+        mode: ArchiveImportModeDto,
+        #[serde(default)]
+        folder_policy: FolderCollisionPolicyDto,
+        #[serde(default)]
+        file_policy: FileCollisionPolicyDto,
+    },
+    PlanImport {
+        id: String,
+        paths: Vec<String>,
+        parent: String,
+        extract_archives: bool,
     },
     SetUploadLimit {
         n: usize,
@@ -512,6 +598,30 @@ impl From<CommandDto> for Command {
                 parent,
                 password,
             },
+            CommandDto::ImportArchive {
+                path,
+                parent,
+                mode,
+                folder_policy,
+                file_policy,
+            } => Command::ImportArchive {
+                path: PathBuf::from(path),
+                parent,
+                mode: mode.into(),
+                folder_policy: folder_policy.into(),
+                file_policy: file_policy.into(),
+            },
+            CommandDto::PlanImport {
+                id,
+                paths,
+                parent,
+                extract_archives,
+            } => Command::PlanImport {
+                id,
+                paths: paths.into_iter().map(PathBuf::from).collect(),
+                parent,
+                extract_archives,
+            },
             CommandDto::SetUploadLimit { n } => Command::SetUploadLimit { n },
             CommandDto::ResumeUploads => Command::ResumeUploads,
             CommandDto::Download { file_id, dest } => Command::Download {
@@ -677,6 +787,44 @@ impl From<CommandDto> for Command {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ImportFailureDto {
+    pub path: String,
+    pub message: String,
+    pub code: String,
+    pub retryable: bool,
+}
+
+impl From<ImportFailure> for ImportFailureDto {
+    fn from(f: ImportFailure) -> Self {
+        Self {
+            path: f.path,
+            message: f.message,
+            code: f.code,
+            retryable: f.retryable,
+        }
+    }
+}
+
+fn import_phase_name(phase: ImportPhase) -> &'static str {
+    match phase {
+        ImportPhase::Scanning => "scanning",
+        ImportPhase::Extracting => "extracting",
+        ImportPhase::CreatingFolders => "creating_folders",
+        ImportPhase::Uploading => "uploading",
+        ImportPhase::Completed => "completed",
+        ImportPhase::Failed => "failed",
+    }
+}
+
+fn import_status_name(status: ImportCompletionStatus) -> &'static str {
+    match status {
+        ImportCompletionStatus::Done => "done",
+        ImportCompletionStatus::Failed => "failed",
+        ImportCompletionStatus::Canceled => "canceled",
+    }
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "event")]
 pub enum EventDto {
     Connected {
@@ -709,6 +857,40 @@ pub enum EventDto {
         sent: i64,
         total: i64,
         state: &'static str,
+    },
+    ImportProgress {
+        id: String,
+        phase: &'static str,
+        total_files: usize,
+        completed_files: usize,
+        failed_files: usize,
+        skipped_files: usize,
+        total_bytes: i64,
+        completed_bytes: i64,
+        active_file: Option<String>,
+    },
+    ImportFinished {
+        id: String,
+        status: &'static str,
+        files_uploaded: usize,
+        files_failed: usize,
+        files_skipped: usize,
+        files_unattempted: usize,
+        folders_created: usize,
+        folders_merged: usize,
+        conflicts_skipped: usize,
+        oversize: usize,
+        empty: usize,
+        ignored: usize,
+        bytes_uploaded: i64,
+        total_bytes: i64,
+        error_count: usize,
+        errors: Vec<String>,
+        failures: Vec<ImportFailureDto>,
+    },
+    ImportPlan {
+        id: String,
+        plan: ImportPlan,
     },
     Error {
         context: &'static str,
@@ -824,7 +1006,8 @@ impl From<Event> for EventDto {
                 pending_uploads,
             },
             Event::Namespace(ns) => {
-                let mut folders: Vec<FolderDto> = ns.folders.values().map(FolderDto::from).collect();
+                let mut folders: Vec<FolderDto> =
+                    ns.folders.values().map(FolderDto::from).collect();
                 folders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
                 let mut files: Vec<FileDto> = ns
                     .files
@@ -856,6 +1039,37 @@ impl From<Event> for EventDto {
                     TransferState::Failed => "failed",
                 },
             },
+            Event::ImportProgress(u) => Self::ImportProgress {
+                id: u.id,
+                phase: import_phase_name(u.phase),
+                total_files: u.total_files,
+                completed_files: u.completed_files,
+                failed_files: u.failed_files,
+                skipped_files: u.skipped_files,
+                total_bytes: u.total_bytes,
+                completed_bytes: u.completed_bytes,
+                active_file: u.active_file,
+            },
+            Event::ImportFinished(s) => Self::ImportFinished {
+                id: s.id,
+                status: import_status_name(s.status),
+                files_uploaded: s.files_uploaded,
+                files_failed: s.files_failed,
+                files_skipped: s.files_skipped,
+                files_unattempted: s.files_unattempted,
+                folders_created: s.folders_created,
+                folders_merged: s.folders_merged,
+                conflicts_skipped: s.conflicts_skipped,
+                oversize: s.oversize,
+                empty: s.empty,
+                ignored: s.ignored,
+                bytes_uploaded: s.bytes_uploaded,
+                total_bytes: s.total_bytes,
+                error_count: s.error_count,
+                errors: s.errors,
+                failures: s.failures.into_iter().map(ImportFailureDto::from).collect(),
+            },
+            Event::ImportPlan { id, plan } => Self::ImportPlan { id, plan },
             Event::Error { context, message } => Self::Error { context, message },
             Event::VaultState {
                 configured,
@@ -1054,7 +1268,8 @@ pub extern "C" fn tdrive_core_poll(timeout_ms: c_int) -> *mut c_char {
     let ev = if timeout_ms <= 0 {
         rx.try_recv().ok()
     } else {
-        rx.recv_timeout(Duration::from_millis(timeout_ms as u64)).ok()
+        rx.recv_timeout(Duration::from_millis(timeout_ms as u64))
+            .ok()
     };
     match ev {
         Some(e) => {
@@ -1106,6 +1321,8 @@ mod tests {
             r#"{"cmd":"OpenChannel","id":42,"access_hash":99,"title":"Drive","kind":"broadcast"}"#,
             r#"{"cmd":"Mkdir","parent":"","name":"Docs"}"#,
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
+            r#"{"cmd":"ImportArchive","path":"C:\\photos.zip","parent":"","mode":"extract","folder_policy":"merge","file_policy":"skip"}"#,
+            r#"{"cmd":"PlanImport","id":"plan-1","paths":["C:\\photos.zip"],"parent":"","extract_archives":true}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"GetPlaybackPosition","drive_id":7,"object_id":"f:10"}"#,
             r#"{"cmd":"SetPlaybackPosition","drive_id":7,"object_id":"f:10","position_seconds":12.5,"duration_seconds":100.0}"#,
@@ -1169,6 +1386,29 @@ mod tests {
         let v = serde_json::to_value(pos).unwrap();
         assert_eq!(v["event"], "PlaybackPosition");
         assert_eq!(v["position"]["position_seconds"], 12.5);
+    }
+
+    #[test]
+    fn import_event_dto_serializes_aggregate_progress() {
+        let ev = EventDto::from(Event::ImportProgress(
+            tdrive::archive::ImportProgressUpdate {
+                id: "import-1".into(),
+                phase: ImportPhase::Uploading,
+                total_files: 4,
+                completed_files: 2,
+                failed_files: 1,
+                skipped_files: 0,
+                total_bytes: 100,
+                completed_bytes: 40,
+                active_file: Some("Photos/a.jpg".into()),
+            },
+        ));
+        let v: serde_json::Value = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["event"], "ImportProgress");
+        assert_eq!(v["phase"], "uploading");
+        assert_eq!(v["total_files"], 4);
+        assert_eq!(v["completed_bytes"], 40);
+        assert_eq!(v["active_file"], "Photos/a.jpg");
     }
 
     #[test]
