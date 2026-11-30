@@ -50,6 +50,7 @@ public sealed class ChannelDto
     public bool IsPersonal { get; set; }
 
     public string KindLabel => IsPersonal ? "Personal Drive" : "Shared Drive";
+    public Visibility ShareManageVisibility => IsPersonal ? Visibility.Collapsed : Visibility.Visible;
     public string IconGlyph => IsPersonal ? "\uE753" : "\uE902";
 }
 

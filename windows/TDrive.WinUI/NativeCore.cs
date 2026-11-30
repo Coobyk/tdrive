@@ -226,7 +226,15 @@ public sealed class NativeCore : IDisposable
     public void SubmitPassword(string password) => Dispatch(new { cmd = "SubmitPassword", password });
     public void ListChannels() => Dispatch(new { cmd = "ListChannels" });
     public void CreateChannel(string title) => Dispatch(new { cmd = "CreateChannel", title });
-    public void CreateSharedChannel(string title) => Dispatch(new { cmd = "CreateSharedChannel", title });
+    public void CreateSharedChannel(string title, bool requireApproval = false) =>
+        Dispatch(new { cmd = "CreateSharedChannel", title, require_approval = requireApproval });
+    public void ExportInvite(bool requireApproval) =>
+        Dispatch(new { cmd = "ExportInvite", require_approval = requireApproval });
+    public void ListJoinRequests() => Dispatch(new { cmd = "ListJoinRequests" });
+    public void HideJoinRequest(long userId, long accessHash, bool approve) =>
+        Dispatch(new { cmd = "HideJoinRequest", user_id = userId, access_hash = accessHash, approve });
+    public void LeaveChannel(long id, long accessHash) =>
+        Dispatch(new { cmd = "LeaveChannel", id, access_hash = accessHash });
 
     public void OpenChannel(ChannelDto ch) => Dispatch(new
     {
