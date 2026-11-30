@@ -33,6 +33,7 @@ const PLACEHOLDER_PUBLIC_KEY_HEX: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateArtifact {
     /// File name as attached to the GitHub release.
     pub name: String,
@@ -47,6 +48,7 @@ pub struct UpdateArtifact {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct NextKeyRecord {
     /// SHA-256 of the next raw Ed25519 public key, lowercase hex.
     pub key_id: String,
@@ -58,6 +60,7 @@ pub struct NextKeyRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateManifest {
     pub schema: String,
     pub format_version: u32,
@@ -86,6 +89,7 @@ fn default_channel() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct TrustedKey {
     pub key_id: String,
     pub public_key: String,
@@ -109,6 +113,7 @@ impl TrustedKey {
 /// `next_key` is only populated after a key-rotation record was signed by the
 /// currently trusted operational key.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateTrustStore {
     pub schema: String,
     pub current_key: TrustedKey,
