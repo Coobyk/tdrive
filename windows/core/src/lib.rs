@@ -16,7 +16,9 @@ use tdrive::archive::{
 };
 use tdrive::config::{self, AppConfig, InstanceLock};
 use tdrive::playback::PlaybackPosition;
-use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
+use tdrive::project::{
+    FileEntry, FolderEntry, MediaFilter, Namespace, TrashEntry, UnadoptedEntry,
+};
 use tdrive::sources::{SourceCandidate, SourceConnection, SourceMediaPage, SourceOrganization, SourcePeerKind, SourceTopicPage};
 use tdrive::tg::{self, ChannelInfo, Command, DriveKind, Event, TransferState};
 use tdrive::update_manifest::{
@@ -127,22 +129,11 @@ impl From<&FolderEntry> for FolderDto {
 }
 
 fn is_image_ext(name: &str) -> bool {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    matches!(
-        ext.as_str(),
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "ico"
-    )
+    tdrive::project::is_media_photo(name)
 }
 
 fn is_video_ext(name: &str) -> bool {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v")
+    tdrive::project::is_media_video(name)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -494,6 +485,14 @@ pub enum CommandDto {
     FetchThumbnail {
         file_id: String,
     },
+    GalleryPage {
+        request_id: String,
+        filter: MediaFilter,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default = "default_gallery_limit")]
+        limit: usize,
+    },
     FetchPreview {
         file_id: String,
     },
@@ -640,6 +639,10 @@ fn default_source_limit() -> usize {
     50
 }
 
+fn default_gallery_limit() -> usize {
+    128
+}
+
 impl From<CommandDto> for Command {
     fn from(dto: CommandDto) -> Self {
         match dto {
@@ -749,6 +752,17 @@ impl From<CommandDto> for Command {
             }
             CommandDto::JoinInvite { link } => Command::JoinInvite { link },
             CommandDto::FetchThumbnail { file_id } => Command::FetchThumbnail { file_id },
+            CommandDto::GalleryPage {
+                request_id,
+                filter,
+                cursor,
+                limit,
+            } => Command::GalleryPage {
+                request_id,
+                filter,
+                cursor,
+                limit,
+            },
             CommandDto::FetchPreview { file_id } => Command::FetchPreview { file_id },
             CommandDto::Adopt { msg_id, parent } => Command::Adopt { msg_id, parent },
             CommandDto::Stream { obj } => Command::Stream { obj },
@@ -1138,6 +1152,10 @@ pub enum EventDto {
     JoinRequested {
         hash: String,
     },
+    GalleryPage {
+        request_id: String,
+        page: tdrive::project::MediaPage,
+    },
     ThumbnailReady {
         file_id: String,
         path: String,
@@ -1331,6 +1349,7 @@ impl From<Event> for EventDto {
             },
             Event::InviteLink { link } => Self::InviteLink { link },
             Event::JoinRequested { hash } => Self::JoinRequested { hash },
+            Event::GalleryPage { request_id, page } => Self::GalleryPage { request_id, page },
             Event::ThumbnailReady { file_id, path } => Self::ThumbnailReady {
                 file_id,
                 path: path.to_string_lossy().into_owned(),
@@ -1760,6 +1779,7 @@ mod tests {
             r#"{"cmd":"RemoveUploadBatch","id":"batch-1"}"#,
             r#"{"cmd":"RetryUploadBatch","id":"batch-1"}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
+            r#"{"cmd":"GalleryPage","request_id":"gallery-1","filter":"all","cursor":null,"limit":128}"#,
             r#"{"cmd":"GetPlaybackPosition","drive_id":7,"object_id":"f:10"}"#,
             r#"{"cmd":"SetPlaybackPosition","drive_id":7,"object_id":"f:10","position_seconds":12.5,"duration_seconds":100.0}"#,
             r#"{"cmd":"ListAccounts"}"#,

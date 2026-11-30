@@ -15,7 +15,7 @@ use crate::journal::{
     DownloadJob, Journal, PartReceipt, TelegramUploadSession, UploadChunkReceipt, UploadJob,
 };
 use crate::ops::{self, VfsOp};
-use crate::project::Namespace;
+use crate::project::{MediaFilter, MediaPage, Namespace};
 use crate::remote::Remote;
 use crate::sources as srcs;
 use crate::stream;
@@ -353,6 +353,13 @@ pub enum Command {
     },
     FetchThumbnail {
         file_id: String,
+    },
+    /// Read one keyset page from the recursive drive media projection.
+    GalleryPage {
+        request_id: String,
+        filter: MediaFilter,
+        cursor: Option<String>,
+        limit: usize,
     },
     /// Fetch a viewable rendition (1600px preview preferred) for the
     /// in-app file viewer, falling back to the raw body for images.
@@ -692,6 +699,10 @@ pub enum Event {
     },
     JoinRequested {
         hash: String,
+    },
+    GalleryPage {
+        request_id: String,
+        page: MediaPage,
     },
     ThumbnailReady {
         file_id: String,
@@ -1302,6 +1313,18 @@ impl Worker {
             }
             Command::Cat { file_id, chunks } => self.spawn_cat(file_id, chunks),
             Command::FetchThumbnail { file_id } => self.spawn_thumbnail_fetch(&file_id),
+            Command::GalleryPage {
+                request_id,
+                filter,
+                cursor,
+                limit,
+            } => {
+                let page =
+                    self.namespace
+                        .media_page(filter, cursor.as_deref(), limit.clamp(1, 512));
+                self.emit(Event::GalleryPage { request_id, page });
+                Ok(())
+            }
             Command::FetchPreview { file_id } => self.spawn_preview_fetch(&file_id),
             Command::Adopt { msg_id, parent } => self.adopt(msg_id, parent).await,
             Command::Stream { obj } => self.stream(&obj).await,

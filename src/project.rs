@@ -56,6 +56,89 @@ pub struct UnadoptedEntry {
     pub date: i64,
 }
 
+/// Drive-wide gallery subset selector. The projection has no MIME database, so
+/// eligibility is filename-extension based — the same contract TDrive's gallery
+/// materialization uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFilter {
+    All,
+    Photos,
+    Videos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Photo,
+    Video,
+}
+
+fn media_kind(name: &str) -> Option<MediaKind> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp"
+    ) {
+        return Some(MediaKind::Photo);
+    }
+    if matches!(
+        ext.as_str(),
+        "mp4"
+            | "m4v"
+            | "mov"
+            | "qt"
+            | "webm"
+            | "mkv"
+            | "mk3d"
+            | "avi"
+            | "ts"
+            | "m2ts"
+            | "mts"
+            | "flv"
+            | "wmv"
+            | "ogv"
+            | "mpeg"
+            | "mpg"
+    ) {
+        return Some(MediaKind::Video);
+    }
+    None
+}
+
+pub fn is_media_photo(name: &str) -> bool {
+    media_kind(name) == Some(MediaKind::Photo)
+}
+
+pub fn is_media_video(name: &str) -> bool {
+    media_kind(name) == Some(MediaKind::Video)
+}
+
+/// One row in the recursive drive media timeline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaItem {
+    pub file: FileEntry,
+    pub logical_size: i64,
+    pub parent_path: String,
+    pub has_thumb: bool,
+    pub has_preview: bool,
+    pub is_image: bool,
+    pub is_video: bool,
+}
+
+/// Keyset page through the recursive media timeline. `next_cursor` is opaque to
+/// callers and absent once the end is reached; `total` is the matching-item
+/// count for the selected filter at the time of the scan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaPage {
+    pub items: Vec<MediaItem>,
+    pub next_cursor: Option<String>,
+    pub total: usize,
+    pub filter: MediaFilter,
+}
+
 /// A live or tombstoned object as seen by CAS writers.
 #[derive(Debug, Clone)]
 pub struct Dirent {
@@ -1039,6 +1122,86 @@ impl Namespace {
         out
     }
 
+    /// Recursive drive-wide media timeline, newest first. Pagination is
+    /// keyset-based over `(upload_time, msg_id)`: passing `next_cursor` returns
+    /// only rows strictly older than that key, so inserts at the head do not
+    /// duplicate or shift already-read pages.
+    pub fn media_page(&self, filter: MediaFilter, cursor: Option<&str>, limit: usize) -> MediaPage {
+        let limit = limit.clamp(1, 512);
+        let mut matches: Vec<&FileEntry> = self
+            .files
+            .values()
+            .filter(|f| !f.tombstoned)
+            .filter(|f| match (filter, media_kind(&f.name)) {
+                (MediaFilter::All, Some(_)) => true,
+                (MediaFilter::Photos, Some(MediaKind::Photo)) => true,
+                (MediaFilter::Videos, Some(MediaKind::Video)) => true,
+                _ => false,
+            })
+            .collect();
+        matches.sort_by(|a, b| {
+            b.upload_time
+                .cmp(&a.upload_time)
+                .then(b.msg_id.cmp(&a.msg_id))
+                .then(b.id.cmp(&a.id))
+        });
+
+        let total = matches.len();
+        let cursor_key = cursor.and_then(parse_media_cursor);
+        let start = match cursor_key {
+            None => 0,
+            Some((upload_time, msg_id)) => {
+                if let Some(exact) = matches
+                    .iter()
+                    .position(|f| f.upload_time == upload_time && f.msg_id == msg_id)
+                {
+                    exact + 1
+                } else {
+                    matches
+                        .iter()
+                        .position(|f| {
+                            f.upload_time < upload_time
+                                || (f.upload_time == upload_time && f.msg_id < msg_id)
+                        })
+                        .unwrap_or(matches.len())
+                }
+            }
+        };
+
+        let page_files: Vec<&FileEntry> = matches.into_iter().skip(start).take(limit + 1).collect();
+        let has_more = page_files.len() > limit;
+        let visible: Vec<&FileEntry> = page_files.into_iter().take(limit).collect();
+        let next_cursor = if has_more {
+            visible
+                .last()
+                .map(|f| format_media_cursor(f.upload_time, f.msg_id))
+        } else {
+            None
+        };
+        let items = visible
+            .into_iter()
+            .map(|f| {
+                let rend = self.renditions.get(&f.id);
+                MediaItem {
+                    file: f.clone(),
+                    logical_size: f.logical_size(),
+                    parent_path: self.parent_path(&f.id),
+                    has_thumb: rend.is_some_and(|m| m.contains_key("thumb")),
+                    has_preview: rend.is_some_and(|m| m.contains_key("preview")),
+                    is_image: is_media_photo(&f.name),
+                    is_video: is_media_video(&f.name),
+                }
+            })
+            .collect();
+
+        MediaPage {
+            items,
+            next_cursor,
+            total,
+            filter,
+        }
+    }
+
     /// "/a/b" path of the folder containing `id` — whole-drive search
     /// results need to say where they live.
     pub fn parent_path(&self, id: &str) -> String {
@@ -1257,6 +1420,20 @@ fn valid_parent(p: &str) -> bool {
     p.is_empty() || wire::is_folder_id(p)
 }
 
+fn format_media_cursor(upload_time: i64, msg_id: i64) -> String {
+    format!("v1:{upload_time}:{msg_id}")
+}
+
+fn parse_media_cursor(raw: &str) -> Option<(i64, i64)> {
+    let mut parts = raw.splitn(3, ':');
+    if parts.next() != Some("v1") {
+        return None;
+    }
+    let upload_time = parts.next()?.parse().ok()?;
+    let msg_id = parts.next()?.parse().ok()?;
+    Some((upload_time, msg_id))
+}
+
 fn file_msg_id(obj: &str) -> Option<i64> {
     let raw = obj.strip_prefix("f:")?;
     if raw.is_empty() || !raw.chars().all(|c| c.is_ascii_digit()) {
@@ -1425,6 +1602,44 @@ mod tests {
         ns.apply(2, &op("TDX1|t=tomb|obj=f:1"));
         ns.apply(3, &op("TDX1|t=rename|obj=f:1|n=y"));
         assert_eq!(ns.files.get("f:1").unwrap().name, "x");
+    }
+
+    #[test]
+    fn media_page_filters_recursively_and_keysets() {
+        let mut ns = Namespace::new();
+        ns.apply(1, &op("TDX1|t=mkdir|obj=d:a|p=|n=Camera"));
+        ns.apply(2, &op("TDX1|t=f|p=|n=root.jpg|sz=1|ts=100"));
+        ns.apply(3, &op("TDX1|t=f|p=d:a|n=clip.mp4|sz=1|ts=300"));
+        ns.apply(4, &op("TDX1|t=f|p=d:a|n=nested.png|sz=1|ts=200"));
+        ns.apply(5, &op("TDX1|t=f|p=d:a|n=notes.txt|sz=1|ts=400"));
+        ns.apply(6, &op("TDX1|t=f|p=|n=deleted.jpg|sz=1|ts=500"));
+        ns.apply(7, &op("TDX1|t=tomb|obj=f:6"));
+
+        let first = ns.media_page(MediaFilter::All, None, 2);
+        assert_eq!(first.total, 3);
+        assert_eq!(
+            first
+                .items
+                .iter()
+                .map(|i| i.file.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["clip.mp4", "nested.png"]
+        );
+        assert_eq!(first.items[1].parent_path, "/Camera");
+        assert!(first.next_cursor.is_some());
+
+        let second = ns.media_page(MediaFilter::All, first.next_cursor.as_deref(), 2);
+        assert_eq!(second.items.len(), 1);
+        assert_eq!(second.items[0].file.name, "root.jpg");
+        assert!(second.next_cursor.is_none());
+
+        let photos = ns.media_page(MediaFilter::Photos, None, 10);
+        assert_eq!(photos.total, 2);
+        assert!(photos.items.iter().all(|i| i.is_image && !i.is_video));
+        let videos = ns.media_page(MediaFilter::Videos, None, 10);
+        assert_eq!(videos.total, 1);
+        assert_eq!(videos.items[0].file.name, "clip.mp4");
+        assert!(videos.items[0].is_video);
     }
 
     #[test]
