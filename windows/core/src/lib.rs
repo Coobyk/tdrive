@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tdrive::config::{self, AppConfig, InstanceLock};
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
+use tdrive::sources::{SourceCandidate, SourceConnection, SourceMediaPage, SourceOrganization, SourcePeerKind, SourceTopicPage};
 use tdrive::tg::{self, ChannelInfo, Command, DriveKind, Event, TransferState};
 
 struct CoreRuntime {
@@ -241,6 +242,8 @@ pub enum CommandDto {
     },
     CreateSharedChannel {
         title: String,
+        #[serde(default)]
+        require_approval: bool,
     },
     EmptyTrash,
     OptimizeDrive,
@@ -361,6 +364,85 @@ pub enum CommandDto {
     RemoveAccount {
         id: String,
     },
+    SourceCandidates,
+    SourcesList,
+    SourceConnect {
+        kind: SourcePeerKind,
+        id: i64,
+        #[serde(default)]
+        access_hash: i64,
+    },
+    SourceConnectPublic {
+        input: String,
+    },
+    SourceDisconnect {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+    },
+    SourceGroupSave {
+        #[serde(default)]
+        group_id: Option<String>,
+        name: String,
+    },
+    SourceGroupDelete {
+        group_id: String,
+    },
+    SourceMoveGroup {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+        #[serde(default)]
+        group_id: Option<String>,
+    },
+    SourceBrowse {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+        #[serde(default)]
+        offset_id: i64,
+        #[serde(default = "default_source_limit")]
+        limit: usize,
+        #[serde(default)]
+        media_kind: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        topic_id: i64,
+    },
+    SourceTopics {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        offset_date: i64,
+        #[serde(default)]
+        offset_id: i64,
+        #[serde(default)]
+        offset_topic: i64,
+        #[serde(default = "default_source_limit")]
+        limit: usize,
+    },
+    SourceStream {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+    },
+    SourceSave {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+        parent: String,
+        identity: String,
+    },
+}
+
+fn default_source_limit() -> usize {
+    50
 }
 
 impl From<CommandDto> for Command {
@@ -372,7 +454,13 @@ impl From<CommandDto> for Command {
             CommandDto::SubmitPassword { password } => Command::SubmitPassword { password },
             CommandDto::ListChannels => Command::ListChannels,
             CommandDto::CreateChannel { title } => Command::CreateChannel { title },
-            CommandDto::CreateSharedChannel { title } => Command::CreateSharedChannel { title },
+            CommandDto::CreateSharedChannel {
+                title,
+                require_approval,
+            } => Command::CreateSharedChannel {
+                title,
+                require_approval,
+            },
             CommandDto::EmptyTrash => Command::EmptyTrash,
             CommandDto::OptimizeDrive => Command::OptimizeDrive,
             CommandDto::OptimizeApply => Command::OptimizeApply,
@@ -455,6 +543,106 @@ impl From<CommandDto> for Command {
             CommandDto::SwitchAccount { id } => Command::SwitchAccount { id },
             CommandDto::AddAccount => Command::AddAccount,
             CommandDto::RemoveAccount { id } => Command::RemoveAccount { id },
+            CommandDto::SourceCandidates => Command::SourceCandidates,
+            CommandDto::SourcesList => Command::SourcesList,
+            CommandDto::SourceConnect {
+                kind,
+                id,
+                access_hash,
+            } => Command::SourceConnect {
+                kind,
+                id,
+                access_hash,
+            },
+            CommandDto::SourceConnectPublic { input } => Command::SourceConnectPublic { input },
+            CommandDto::SourceDisconnect {
+                kind,
+                id,
+                generation,
+            } => Command::SourceDisconnect {
+                kind,
+                id,
+                generation,
+            },
+            CommandDto::SourceGroupSave { group_id, name } => {
+                Command::SourceGroupSave { group_id, name }
+            }
+            CommandDto::SourceGroupDelete { group_id } => Command::SourceGroupDelete { group_id },
+            CommandDto::SourceMoveGroup {
+                kind,
+                id,
+                generation,
+                group_id,
+            } => Command::SourceMoveGroup {
+                kind,
+                id,
+                generation,
+                group_id,
+            },
+            CommandDto::SourceBrowse {
+                kind,
+                id,
+                generation,
+                offset_id,
+                limit,
+                media_kind,
+                query,
+                topic_id,
+            } => Command::SourceBrowse {
+                kind,
+                id,
+                generation,
+                offset_id,
+                limit,
+                media_kind,
+                query,
+                topic_id,
+            },
+            CommandDto::SourceTopics {
+                kind,
+                id,
+                generation,
+                query,
+                offset_date,
+                offset_id,
+                offset_topic,
+                limit,
+            } => Command::SourceTopics {
+                kind,
+                id,
+                generation,
+                query,
+                offset_date,
+                offset_id,
+                offset_topic,
+                limit,
+            },
+            CommandDto::SourceStream {
+                kind,
+                id,
+                generation,
+                msg_id,
+            } => Command::SourceStream {
+                kind,
+                id,
+                generation,
+                msg_id,
+            },
+            CommandDto::SourceSave {
+                kind,
+                id,
+                generation,
+                msg_id,
+                parent,
+                identity,
+            } => Command::SourceSave {
+                kind,
+                id,
+                generation,
+                msg_id,
+                parent,
+                identity,
+            },
         }
     }
 }
@@ -505,6 +693,9 @@ pub enum EventDto {
     InviteLink {
         link: String,
     },
+    JoinRequested {
+        hash: String,
+    },
     ThumbnailReady {
         file_id: String,
         path: String,
@@ -531,6 +722,38 @@ pub enum EventDto {
     },
     StreamUrl {
         url: String,
+    },
+    SourceCandidates {
+        candidates: Vec<SourceCandidate>,
+    },
+    SourcesList {
+        sources: Vec<SourceConnection>,
+        organization: SourceOrganization,
+    },
+    SourceConnected {
+        connection: SourceConnection,
+    },
+    SourceDisconnected {
+        peer_kind: SourcePeerKind,
+        peer_id: i64,
+        generation: String,
+    },
+    SourceOrganization {
+        organization: SourceOrganization,
+    },
+    SourceMediaPage {
+        page: SourceMediaPage,
+    },
+    SourceTopicPage {
+        page: SourceTopicPage,
+    },
+    SourceStreamUrl {
+        url: String,
+        msg_id: i64,
+    },
+    SourceSaveDone {
+        file_id: String,
+        path: String,
     },
     DavUrl {
         url: String,
@@ -606,6 +829,7 @@ impl From<Event> for EventDto {
                 hint,
             },
             Event::InviteLink { link } => Self::InviteLink { link },
+            Event::JoinRequested { hash } => Self::JoinRequested { hash },
             Event::ThumbnailReady { file_id, path } => Self::ThumbnailReady {
                 file_id,
                 path: path.to_string_lossy().into_owned(),
@@ -620,6 +844,29 @@ impl From<Event> for EventDto {
             Event::Status { message } => Self::Status { message },
             Event::OptimizePlan { dead, scanned } => Self::OptimizePlan { dead, scanned },
             Event::StreamUrl { url } => Self::StreamUrl { url },
+            Event::SourceCandidates(candidates) => Self::SourceCandidates { candidates },
+            Event::SourcesList {
+                sources,
+                organization,
+            } => Self::SourcesList {
+                sources,
+                organization,
+            },
+            Event::SourceConnected(connection) => Self::SourceConnected { connection },
+            Event::SourceDisconnected {
+                peer_kind,
+                peer_id,
+                generation,
+            } => Self::SourceDisconnected {
+                peer_kind,
+                peer_id,
+                generation,
+            },
+            Event::SourceOrganization(organization) => Self::SourceOrganization { organization },
+            Event::SourceMediaPage(page) => Self::SourceMediaPage { page },
+            Event::SourceTopicPage(page) => Self::SourceTopicPage { page },
+            Event::SourceStreamUrl { url, msg_id } => Self::SourceStreamUrl { url, msg_id },
+            Event::SourceSaveDone { file_id, path } => Self::SourceSaveDone { file_id, path },
             Event::DavUrl { url } => Self::DavUrl { url },
             Event::MountState { dir } => Self::MountState {
                 dir: dir.map(|p| p.to_string_lossy().into_owned()),
@@ -802,6 +1049,12 @@ mod tests {
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"ListAccounts"}"#,
+            r#"{"cmd":"SourceCandidates"}"#,
+            r#"{"cmd":"SourceConnectPublic","input":"@publicname"}"#,
+            r#"{"cmd":"SourceBrowse","kind":"channel","id":42,"generation":"g","limit":20,"media_kind":"videos","query":"x","topic_id":0}"#,
+            r#"{"cmd":"SourceTopics","kind":"supergroup","id":42,"generation":"g","limit":20}"#,
+            r#"{"cmd":"SourceStream","kind":"channel","id":42,"generation":"g","msg_id":7}"#,
+            r#"{"cmd":"SourceSave","kind":"channel","id":42,"generation":"g","msg_id":7,"parent":"","identity":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
         ];
         for raw in cases {
             let dto: CommandDto = serde_json::from_str(raw).expect(raw);

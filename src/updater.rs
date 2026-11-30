@@ -134,7 +134,11 @@ pub fn select_asset_for(
             }),
         },
         "macos" => {
-            let arch_tag = if arch == "aarch64" { "aarch64" } else { "x86_64" };
+            let arch_tag = if arch == "aarch64" {
+                "aarch64"
+            } else {
+                "x86_64"
+            };
             let prefix = format!("tdrive-macos-{arch_tag}-");
             find(&|n| n.starts_with(&prefix) && n.ends_with(".dmg"))
                 .or_else(|| find(&|n| n.starts_with(&prefix) && n.ends_with(".tar.gz")))
@@ -150,7 +154,12 @@ fn select_current_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
     #[cfg(not(target_os = "windows"))]
     let win_kind = WindowsInstallKind::Portable;
 
-    select_asset_for(assets, std::env::consts::OS, std::env::consts::ARCH, win_kind)
+    select_asset_for(
+        assets,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        win_kind,
+    )
 }
 
 /// Checks GitHub Releases for a newer version than `CURRENT_VERSION`.
@@ -200,7 +209,10 @@ pub fn download_and_launch(info: &UpdateInfo) -> Result<Option<PathBuf>> {
         return Ok(None);
     };
     if !is_trusted_download_url(&asset.browser_download_url) {
-        bail!("refusing untrusted update URL: {}", asset.browser_download_url);
+        bail!(
+            "refusing untrusted update URL: {}",
+            asset.browser_download_url
+        );
     }
 
     let dir = std::env::temp_dir().join("tdrive-update");

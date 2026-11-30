@@ -20,7 +20,6 @@ mod viewer;
 pub use controls::human_size;
 pub(crate) use theme::{apply_appearance, theme};
 
-
 #[derive(Debug, Clone, PartialEq)]
 enum Screen {
     Setup,
@@ -508,7 +507,7 @@ impl Root {
 
     fn on_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         match ev {
-            tg::Event::JoinRequested { .. } => {},
+            tg::Event::JoinRequested { .. } => {}
             Event::Connected { authorized } => {
                 // A (re)connect can follow an account switch — drop the
                 // old account's drive view so nothing stale lingers.
@@ -593,8 +592,7 @@ impl Root {
                 // prune ids that vanished rather than wiping the whole
                 // selection out from under the user.
                 let live = |id: &String| {
-                    self.namespace.folders.contains_key(id)
-                        || self.namespace.files.contains_key(id)
+                    self.namespace.folders.contains_key(id) || self.namespace.files.contains_key(id)
                 };
                 self.selected.retain(live);
                 if self.anchor.as_ref().is_some_and(|a| !live(a)) {
@@ -625,26 +623,29 @@ impl Root {
                 self.rubber = None;
             }
             Event::Transfer(t) => {
-                if t.state == crate::tg::TransferState::Done
-                    && t.id.starts_with("up:")
-                {
+                if t.state == crate::tg::TransferState::Done && t.id.starts_with("up:") {
                     self.uploads_done += 1;
                 }
                 self.transfers.insert(t.id.clone(), t.clone());
                 if t.state == crate::tg::TransferState::Done {
                     // One notification per batch — only when nothing
                     // is still active or paused.
-                    let busy = self
-                        .transfers
-                        .values()
-                        .any(|u| matches!(u.state, crate::tg::TransferState::Active | crate::tg::TransferState::Paused));
+                    let busy = self.transfers.values().any(|u| {
+                        matches!(
+                            u.state,
+                            crate::tg::TransferState::Active | crate::tg::TransferState::Paused
+                        )
+                    });
                     if !busy {
                         let done = self
                             .transfers
                             .values()
                             .filter(|u| u.state == crate::tg::TransferState::Done)
                             .count();
-                        notify(&format!("{done} transfer{} finished", if done == 1 { "" } else { "s" }));
+                        notify(&format!(
+                            "{done} transfer{} finished",
+                            if done == 1 { "" } else { "s" }
+                        ));
                     }
                     // Fade out finished rows instead of pinning them forever.
                     let id = t.id.clone();
@@ -734,6 +735,22 @@ impl Root {
                 self.screen = Screen::Accounts;
                 self.status = "signed out".into();
             }
+            Event::SourceStreamUrl { url, .. } => {
+                self.status = format!("streaming: {url}");
+                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+            }
+            Event::SourceSaveDone { path, .. } => {
+                self.status = format!("saved to drive: {path}");
+            }
+            // The Linux diagnostic UI does not expose the media-source
+            // browser; WinUI consumes these structured events through FFI.
+            Event::SourceCandidates(_)
+            | Event::SourcesList { .. }
+            | Event::SourceConnected(_)
+            | Event::SourceDisconnected { .. }
+            | Event::SourceOrganization(_)
+            | Event::SourceMediaPage(_)
+            | Event::SourceTopicPage(_) => {}
             Event::Accounts { accounts, active } => {
                 self.accounts = accounts;
                 self.active_account = active;
@@ -1181,8 +1198,7 @@ impl Root {
                 }
                 if let Some(plan) = self.upload_plan.take() {
                     let name = self.f_name.read(cx).text().trim().to_string();
-                    let items: Vec<PathBuf> =
-                        plan.items.iter().map(|i| i.path.clone()).collect();
+                    let items: Vec<PathBuf> = plan.items.iter().map(|i| i.path.clone()).collect();
                     // An archive is one transfer; the other modes make
                     // one per walked file.
                     self.expected_uploads = if plan.mode == PlanMode::Archive {
@@ -1225,7 +1241,8 @@ impl Root {
                 self.modal = None;
             }
             Some(Modal::SyncPair) => {
-                let local = std::path::PathBuf::from(self.f_name.read(cx).text().trim().to_string());
+                let local =
+                    std::path::PathBuf::from(self.f_name.read(cx).text().trim().to_string());
                 self.send(Command::AddSyncPair {
                     local,
                     remote: self.cwd.clone(),
@@ -1245,9 +1262,7 @@ impl Root {
 
     fn confirm_delete(&mut self, objs: &[String], cx: &mut Context<Self>) {
         for obj in objs {
-            self.send(Command::Delete {
-                obj: obj.clone(),
-            });
+            self.send(Command::Delete { obj: obj.clone() });
         }
         self.mark_pending(objs, PendKind::Delete, "", cx);
         self.modal = None;
@@ -1260,7 +1275,11 @@ impl Render for Root {
         let content: AnyElement = match self.screen {
             Screen::Setup => self.render_setup(window, cx).into_any_element(),
             Screen::Connecting => self
-                .centered_card(div().text_color(theme().dim).child("connecting to Telegram…"))
+                .centered_card(
+                    div()
+                        .text_color(theme().dim)
+                        .child("connecting to Telegram…"),
+                )
                 .into_any_element(),
             Screen::AuthPhone | Screen::AuthCode | Screen::AuthPassword => {
                 self.render_auth(window, cx).into_any_element()

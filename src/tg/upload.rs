@@ -60,12 +60,10 @@ impl Worker {
     /// before the projection sees them. Reserved entries aren't
     /// released: a name tried once stays unavailable, which errs on
     /// renaming rather than colliding.
-    fn unique_remote_name(&mut self, parent: &str, name: &str) -> String {
+    pub(super) fn unique_remote_name(&mut self, parent: &str, name: &str) -> String {
         let taken = |n: &str| {
             self.namespace.list(parent).iter().any(|e| e.name() == n)
-                || self
-                    .reserved_names
-                    .contains(&format!("{parent}\0{n}"))
+                || self.reserved_names.contains(&format!("{parent}\0{n}"))
         };
         let pick = if taken(name) {
             let (stem, ext) = match name.rsplit_once('.') {
@@ -306,7 +304,11 @@ impl Worker {
         password: Option<String>,
     ) -> Result<()> {
         let name = name.trim().trim_end_matches(".7z").replace('/', "-");
-        let name = if name.is_empty() { "archive".into() } else { name };
+        let name = if name.is_empty() {
+            "archive".into()
+        } else {
+            name
+        };
         let out = config::staging_dir()
             .unwrap_or_else(|_| std::env::temp_dir())
             .join(format!("{name}.7z"));

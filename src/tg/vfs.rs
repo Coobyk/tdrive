@@ -12,7 +12,12 @@ impl Worker {
         self.send_and_project(&op).await
     }
 
-    pub(super) async fn mkdir_id(&mut self, id: String, parent: String, name: String) -> Result<()> {
+    pub(super) async fn mkdir_id(
+        &mut self,
+        id: String,
+        parent: String,
+        name: String,
+    ) -> Result<()> {
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err(anyhow!("folder name required"));
@@ -58,9 +63,7 @@ impl Worker {
     async fn copy_subtree_inner(&mut self, obj: &str, parent: &str) -> Result<()> {
         if let Some(d) = self.namespace.folders.get(obj).cloned() {
             let new_id = wire::new_folder_id();
-            let name = self
-                .namespace
-                .next_free_sibling_name(parent, &d.name, true);
+            let name = self.namespace.next_free_sibling_name(parent, &d.name, true);
             let op = ops::folder_commit_with_id(new_id.clone(), parent, name);
             self.send_and_project(&op).await?;
             let children: Vec<String> = self

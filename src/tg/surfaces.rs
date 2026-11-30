@@ -180,6 +180,8 @@ impl Worker {
             plaintext_size: file.logical_size(),
             name: file.name,
             encrypted: file.encrypted,
+            source: None,
+            mime_type: String::new(),
         })?;
         self.emit(Event::StreamUrl { url });
         Ok(())

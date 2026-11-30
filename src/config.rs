@@ -401,6 +401,11 @@ pub fn snapshot_has_entries(channel_id: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// Account-scoped Telegram media-source connections and organization.
+pub fn sources_path() -> Result<PathBuf> {
+    Ok(active_dir()?.join("sources.json"))
+}
+
 /// Resumable-transfer journal file.
 pub fn journal_path() -> Result<PathBuf> {
     Ok(active_dir()?.join("journal.json"))

@@ -132,8 +132,7 @@ impl Root {
             .iter()
             .filter(|e| {
                 !e.is_folder()
-                    && (crate::tg::is_image_name(e.name())
-                        || crate::tg::is_video_name(e.name()))
+                    && (crate::tg::is_image_name(e.name()) || crate::tg::is_video_name(e.name()))
             })
             .map(|e| e.id().to_string())
             .collect();

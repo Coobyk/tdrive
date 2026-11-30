@@ -193,25 +193,19 @@ impl Root {
             SelAct::Paste => {
                 // A lone selected folder is the drop target; anything
                 // else pastes into the current folder.
-                let dest = if self.selected.len() == 1
-                    && crate::wire::is_folder_id(&self.selected[0])
-                {
-                    self.selected[0].clone()
-                } else {
-                    self.cwd.clone()
-                };
+                let dest =
+                    if self.selected.len() == 1 && crate::wire::is_folder_id(&self.selected[0]) {
+                        self.selected[0].clone()
+                    } else {
+                        self.cwd.clone()
+                    };
                 self.paste_clip(dest, cx);
             }
             SelAct::Move => {
                 self.modal = Some(Modal::Move { objs: sel });
             }
             SelAct::MoveToNew => {
-                self.open_modal(
-                    Modal::MoveToNew { objs: sel },
-                    "",
-                    "new folder name",
-                    cx,
-                );
+                self.open_modal(Modal::MoveToNew { objs: sel }, "", "new folder name", cx);
             }
             SelAct::Style => {
                 self.modal = Some(Modal::Style {
@@ -232,13 +226,9 @@ impl Root {
             SelAct::Restore | SelAct::Purge => {
                 for obj in &sel {
                     self.send(if act == SelAct::Restore {
-                        Command::Restore {
-                            obj: obj.clone(),
-                        }
+                        Command::Restore { obj: obj.clone() }
                     } else {
-                        Command::Purge {
-                            obj: obj.clone(),
-                        }
+                        Command::Purge { obj: obj.clone() }
                     });
                 }
                 self.mark_pending(
@@ -264,9 +254,7 @@ impl Root {
         match act {
             ToolAct::Backup => self.pick_backup(cx),
             ToolAct::Watch => self.open_modal(Modal::WatchBackup, "", "/path/to/photos", cx),
-            ToolAct::SyncPair => {
-                self.open_modal(Modal::SyncPair, "", "/path/to/local/folder", cx)
-            }
+            ToolAct::SyncPair => self.open_modal(Modal::SyncPair, "", "/path/to/local/folder", cx),
             ToolAct::Mount => {
                 if self.mount_dir.is_some() {
                     self.send(Command::Unmount);
@@ -301,9 +289,7 @@ impl Root {
             MenuAct::Tool(t) => self.fire_tool(t, cx),
             MenuAct::Area(a) => match a {
                 AreaAct::Upload => self.pick_upload(cx),
-                AreaAct::NewFolder => {
-                    self.open_modal(Modal::NewFolder, "", "folder name", cx)
-                }
+                AreaAct::NewFolder => self.open_modal(Modal::NewFolder, "", "folder name", cx),
                 AreaAct::Paste => {
                     let dest = self.cwd.clone();
                     self.paste_clip(dest, cx);
@@ -444,11 +430,7 @@ impl Root {
     /// Paste the clipboard under `dest` — cut moves, copy duplicates.
     /// Moves that would make a cycle are skipped per object.
     fn paste_clip(&mut self, dest: String, cx: &mut Context<Self>) {
-        let Some((objs, cut)) = self
-            .clip
-            .as_ref()
-            .map(|c| (c.objs.clone(), c.cut))
-        else {
+        let Some((objs, cut)) = self.clip.as_ref().map(|c| (c.objs.clone(), c.cut)) else {
             return;
         };
         let mut pasted = Vec::new();
@@ -489,7 +471,13 @@ impl Root {
     /// Objects just sent through the worker get a pulsing ghost look
     /// until the namespace proves the op landed (or a deadline hits,
     /// for anything that stalls on the network).
-    pub(super) fn mark_pending(&mut self, objs: &[String], kind: PendKind, dest: &str, cx: &mut Context<Self>) {
+    pub(super) fn mark_pending(
+        &mut self,
+        objs: &[String],
+        kind: PendKind,
+        dest: &str,
+        cx: &mut Context<Self>,
+    ) {
         let ttl = std::time::Duration::from_secs(match kind {
             PendKind::Timed => 8,
             _ => 15,
@@ -587,10 +575,7 @@ impl Root {
     fn content_pos(&self, pos: Point<Pixels>) -> Point<Pixels> {
         let origin = *self.file_origin.borrow();
         let off = self.scroll_handle.offset();
-        point(
-            pos.x - origin.x - off.x,
-            pos.y - origin.y - off.y,
-        )
+        point(pos.x - origin.x - off.x, pos.y - origin.y - off.y)
     }
 
     /// Row/cell hover while the left button is held — once the armed
@@ -651,7 +636,11 @@ impl Root {
         }
         self.mark_pending(
             &objs,
-            if copy { PendKind::Timed } else { PendKind::Move },
+            if copy {
+                PendKind::Timed
+            } else {
+                PendKind::Move
+            },
             id,
             cx,
         );
@@ -748,26 +737,26 @@ impl Root {
             .text_sm()
             .child(icon_sized("folder", 13., theme().dim))
             .child(
-            div()
-                .id("crumb-drive")
-                .cursor_pointer()
-                .font_weight(if at_root {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if at_root { theme().text } else { theme().dim })
-                .hover(|s| s.text_color(theme().accent))
-                .child(channel_name.clone())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.trash = false;
-                        this.set_cwd(String::new());
-                        cx.notify();
-                    }),
-                ),
-        );
+                div()
+                    .id("crumb-drive")
+                    .cursor_pointer()
+                    .font_weight(if at_root {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if at_root { theme().text } else { theme().dim })
+                    .hover(|s| s.text_color(theme().accent))
+                    .child(channel_name.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.trash = false;
+                            this.set_cwd(String::new());
+                            cx.notify();
+                        }),
+                    ),
+            );
         let tail: Vec<(String, String)> = if self.trash {
             vec![(String::new(), "Trash".into())]
         } else if !search_q.is_empty() {
@@ -794,16 +783,13 @@ impl Root {
                         .text_color(theme().dim)
                         .hover(|s| s.text_color(theme().accent))
                         .child(name.clone())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            {
-                                let id = id.clone();
-                                cx.listener(move |this, _, _, cx| {
-                                    this.set_cwd(id.clone());
-                                    cx.notify();
-                                })
-                            },
-                        ),
+                        .on_mouse_down(MouseButton::Left, {
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_cwd(id.clone());
+                                cx.notify();
+                            })
+                        }),
                 );
             }
         }
@@ -820,9 +806,7 @@ impl Root {
         fav_list.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
         let mut favs = div().flex().items_center().gap_1();
         for (id, name) in fav_list {
-            let color = folder_color(
-                self.styles.get(&id).map(|s| s.color).unwrap_or(0),
-            );
+            let color = folder_color(self.styles.get(&id).map(|s| s.color).unwrap_or(0));
             let cid = id.clone();
             favs = favs.child(
                 div()
@@ -1022,9 +1006,7 @@ impl Root {
                     icon,
                     label,
                     tone,
-                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                        this.fire_sel_act(act, cx)
-                    }),
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| this.fire_sel_act(act, cx)),
                 ));
             }
         } else {
@@ -1038,8 +1020,7 @@ impl Root {
                 actions = actions.child(tool_button("trash", "Empty trash", Tone::Danger, et));
             } else {
                 if self.clip.is_some() {
-                    actions =
-                        actions.child(tool_button("paste", "Paste", Tone::Ghost, paste_here));
+                    actions = actions.child(tool_button("paste", "Paste", Tone::Ghost, paste_here));
                 }
                 if !self.namespace.unadopted.is_empty() {
                     let n = self.namespace.unadopted.len();
@@ -1052,7 +1033,12 @@ impl Root {
                 }
                 actions = actions
                     .child(tool_button("upload", "Upload", Tone::Primary, upload_btn))
-                    .child(tool_button("folder_plus", "New folder", Tone::Ghost, new_folder));
+                    .child(tool_button(
+                        "folder_plus",
+                        "New folder",
+                        Tone::Ghost,
+                        new_folder,
+                    ));
             }
             actions = actions
                 .child(tool_button("refresh", "Sync", Tone::Ghost, refresh))
@@ -1075,11 +1061,26 @@ impl Root {
             self.popup_menu(pos, items, false, 0., window, cx)
         } else if let Some(pos) = self.empty_menu {
             let mut items: Vec<(&'static str, String, Tone, MenuAct)> = vec![
-                ("upload", "Upload".into(), Tone::Ghost, MenuAct::Area(AreaAct::Upload)),
-                ("folder_plus", "New folder".into(), Tone::Ghost, MenuAct::Area(AreaAct::NewFolder)),
+                (
+                    "upload",
+                    "Upload".into(),
+                    Tone::Ghost,
+                    MenuAct::Area(AreaAct::Upload),
+                ),
+                (
+                    "folder_plus",
+                    "New folder".into(),
+                    Tone::Ghost,
+                    MenuAct::Area(AreaAct::NewFolder),
+                ),
             ];
             if self.clip.is_some() {
-                items.push(("paste", "Paste".into(), Tone::Ghost, MenuAct::Area(AreaAct::Paste)));
+                items.push((
+                    "paste",
+                    "Paste".into(),
+                    Tone::Ghost,
+                    MenuAct::Area(AreaAct::Paste),
+                ));
             }
             self.popup_menu(pos, items, false, 0., window, cx)
         } else {
@@ -1087,17 +1088,47 @@ impl Root {
         };
         let tools = if let Some(pos) = self.tools_menu {
             let mut items: Vec<(&'static str, String, Tone, MenuAct)> = vec![
-                ("camera", "Photo backup".into(), Tone::Ghost, MenuAct::Tool(ToolAct::Backup)),
-                ("eye", "Watch folder".into(), Tone::Ghost, MenuAct::Tool(ToolAct::Watch)),
-                ("move", "Sync folder here".into(), Tone::Ghost, MenuAct::Tool(ToolAct::SyncPair)),
+                (
+                    "camera",
+                    "Photo backup".into(),
+                    Tone::Ghost,
+                    MenuAct::Tool(ToolAct::Backup),
+                ),
+                (
+                    "eye",
+                    "Watch folder".into(),
+                    Tone::Ghost,
+                    MenuAct::Tool(ToolAct::Watch),
+                ),
+                (
+                    "move",
+                    "Sync folder here".into(),
+                    Tone::Ghost,
+                    MenuAct::Tool(ToolAct::SyncPair),
+                ),
                 (
                     "hard_drive",
-                    (if self.mount_dir.is_some() { "Unmount" } else { "Mount" }).into(),
+                    (if self.mount_dir.is_some() {
+                        "Unmount"
+                    } else {
+                        "Mount"
+                    })
+                    .into(),
                     Tone::Ghost,
                     MenuAct::Tool(ToolAct::Mount),
                 ),
-                ("sliders", "Upload limit".into(), Tone::Ghost, MenuAct::Tool(ToolAct::Limit)),
-                ("sparkles", "Optimize drive".into(), Tone::Ghost, MenuAct::Tool(ToolAct::Optimize)),
+                (
+                    "sliders",
+                    "Upload limit".into(),
+                    Tone::Ghost,
+                    MenuAct::Tool(ToolAct::Limit),
+                ),
+                (
+                    "sparkles",
+                    "Optimize drive".into(),
+                    Tone::Ghost,
+                    MenuAct::Tool(ToolAct::Optimize),
+                ),
             ];
             if self.channel_kind.is_personal() {
                 let (icon, label) = if self.vault_configured {
@@ -1109,7 +1140,12 @@ impl Root {
                 } else {
                     ("lock", "Encrypt drive")
                 };
-                items.push((icon, label.into(), Tone::Ghost, MenuAct::Tool(ToolAct::Lock)));
+                items.push((
+                    icon,
+                    label.into(),
+                    Tone::Ghost,
+                    MenuAct::Tool(ToolAct::Lock),
+                ));
             }
             self.popup_menu(pos, items, true, 6., window, cx)
         } else {
@@ -1569,14 +1605,8 @@ impl Root {
                                     .px_2()
                                     .rounded_md()
                                     .text_xs()
-                                    .text_color(if active {
-                                        theme().accent
-                                    } else {
-                                        theme().dim
-                                    })
-                                    .hover(|s| {
-                                        s.bg(theme().panel2).text_color(theme().text)
-                                    })
+                                    .text_color(if active { theme().accent } else { theme().dim })
+                                    .hover(|s| s.bg(theme().panel2).text_color(theme().text))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -1794,10 +1824,7 @@ impl Root {
                 (false, true) => std::cmp::Ordering::Greater,
                 _ => {
                     let ord = match key {
-                        SortKey::Name => a
-                            .name()
-                            .to_lowercase()
-                            .cmp(&b.name().to_lowercase()),
+                        SortKey::Name => a.name().to_lowercase().cmp(&b.name().to_lowercase()),
                         SortKey::Size => {
                             let sa = match a {
                                 Entry::File(f) => f.size,
@@ -1942,16 +1969,12 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .bg(if is_folder {
-                                folder_bg(
-                                    self.styles.get(&id).copied(),
-                                    theme().accent_soft,
-                                )
+                                folder_bg(self.styles.get(&id).copied(), theme().accent_soft)
                             } else {
                                 theme().panel2
                             })
                             .child(if is_folder {
-                                folder_icon(self.styles.get(&id).copied(), 30.)
-                                    .into_any_element()
+                                folder_icon(self.styles.get(&id).copied(), 30.).into_any_element()
                             } else {
                                 entry_icon(false, &name, 30.).into_any_element()
                             })

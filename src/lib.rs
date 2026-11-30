@@ -14,6 +14,7 @@ mod journal;
 mod ops;
 pub mod project;
 mod remote;
+pub mod sources;
 mod stream;
 pub mod tg;
 #[cfg(target_os = "linux")]

@@ -67,7 +67,7 @@ impl Remote {
     /// Stamp the returned guard after the send completes.
     async fn pace_op(&self) -> tokio::sync::MutexGuard<'_, Option<std::time::Instant>> {
         const OP_GAP: std::time::Duration = std::time::Duration::from_millis(300);
-        let mut last = self.op_pace.lock().await;
+        let last = self.op_pace.lock().await;
         if let Some(t) = *last {
             let wait = OP_GAP.saturating_sub(t.elapsed());
             if !wait.is_zero() {
@@ -123,6 +123,103 @@ impl Remote {
             return Ok(id);
         }
         Ok(recover_msg_id(&self.client, peer, caption).await)
+    }
+
+    /// Re-send an already-uploaded Telegram document into the current drive
+    /// without downloading and re-uploading its bytes. This is the fast path
+    /// for media-source copies: Telegram clones the file reference server-side.
+    pub async fn send_media_op(
+        &self,
+        peer: PeerRef,
+        media: grammers_client::tl::enums::InputMedia,
+        caption: &str,
+    ) -> Result<i64> {
+        use grammers_client::tl;
+        let random_id = rand::random::<i64>();
+        let mut pace = self.pace_op().await;
+        let result = self
+            .client
+            .invoke(&tl::functions::messages::SendMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: peer.into(),
+                reply_to: None,
+                media,
+                message: caption.to_string(),
+                random_id,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            })
+            .await;
+        *pace = Some(std::time::Instant::now());
+        drop(pace);
+        let updates = result?;
+        let random_hit = match &updates {
+            tl::enums::Updates::Updates(u) => u.updates.iter().find_map(|update| match update {
+                tl::enums::Update::MessageId(u) if u.random_id == random_id => Some(u.id as i64),
+                _ => None,
+            }),
+            _ => None,
+        };
+        if let Some(id) = random_hit.filter(|id| *id > 0) {
+            return Ok(id);
+        }
+        // UpdateShortSentMessage carries no message id; scan the recent tail.
+        Ok(recover_msg_id(&self.client, peer, caption).await)
+    }
+
+    /// Read `[start, end)` bytes from arbitrary message media (source chats,
+    /// not just stored drive body documents). The message is re-fetched so its
+    /// file reference is fresh, then the download starts at the aligned chunk.
+    pub async fn read_media_range(
+        &self,
+        peer: PeerRef,
+        msg_id: i64,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>> {
+        const CHUNK: u64 = BODY_CHUNK as u64;
+        let msgs = self
+            .client
+            .get_messages_by_id(peer, &[msg_id as i32])
+            .await?;
+        let media = msgs
+            .into_iter()
+            .flatten()
+            .next()
+            .and_then(|m| m.media())
+            .context("media missing")?;
+        let skip = (start / CHUNK) as i32;
+        let mut it = self
+            .client
+            .iter_download(&media)
+            .chunk_size(CHUNK as i32)
+            .skip_chunks(skip);
+        let mut buf = Vec::new();
+        while let Some(b) = it.next().await? {
+            buf.extend_from_slice(&b);
+            if skip as u64 * CHUNK + buf.len() as u64 >= end {
+                break;
+            }
+        }
+        let rel = (start % CHUNK) as usize;
+        let take = (end - start) as usize;
+        if rel >= buf.len() {
+            return Ok(Vec::new());
+        }
+        Ok(buf[rel..(rel + take).min(buf.len())].to_vec())
     }
 
     /// Delete body messages, honoring Telegram's 100-ids-per-call cap.
@@ -342,8 +439,7 @@ pub async fn upload_parallel(
                     anyhow::bail!("server failed to store uploaded part {part}");
                 }
                 progress(sent.fetch_add(len as i64, Ordering::Relaxed) + len as i64);
-                let rest = std::time::Duration::from_millis(250)
-                    .saturating_sub(t0.elapsed());
+                let rest = std::time::Duration::from_millis(250).saturating_sub(t0.elapsed());
                 if !rest.is_zero() {
                     tokio::time::sleep(rest).await;
                 }
