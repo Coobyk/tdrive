@@ -663,6 +663,23 @@
                         </Border>
                     </Grid>
 
+                    <Grid x:Name="TextViewerPanel" Visibility="Collapsed">
+                        <ScrollViewer
+                            HorizontalScrollMode="Enabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto"
+                            ZoomMode="Disabled">
+                            <TextBlock
+                                x:Name="TextViewerText"
+                                Margin="18"
+                                FontFamily="Cascadia Mono"
+                                FontSize="13"
+                                IsTextSelectionEnabled="True"
+                                TextWrapping="NoWrap" />
+                        </ScrollViewer>
+                    </Grid>
+
                     <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                         <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
                         <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />

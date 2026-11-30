@@ -143,6 +143,7 @@ public sealed partial class MainWindow
         CancelViewerLoad();
         ViewerOverlay.Visibility = Visibility.Collapsed;
         ResetPdfViewer();
+        ResetTextViewer();
         HideStreamedViewerPanels();
         ViewerImage.Source = null;
         ViewerImage.Visibility = Visibility.Collapsed;
