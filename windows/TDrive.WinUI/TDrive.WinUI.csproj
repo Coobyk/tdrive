@@ -30,10 +30,16 @@
     <Content Include="..\..\packaging\windows\tdrive.ico" Link="Assets\tdrive.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('..\core\target\release\tdrive_core.dll')">
+  <ItemGroup Condition="'$(Configuration)' == 'Release' And Exists('..\core\target\release\tdrive_core.dll')">
     <Content Include="..\core\target\release\tdrive_core.dll" Link="tdrive_core.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup Condition="!Exists('..\core\target\release\tdrive_core.dll') And Exists('..\core\target\debug\tdrive_core.dll')">
+  <ItemGroup Condition="'$(Configuration)' == 'Release' And !Exists('..\core\target\release\tdrive_core.dll') And Exists('..\core\target\debug\tdrive_core.dll')">
     <Content Include="..\core\target\debug\tdrive_core.dll" Link="tdrive_core.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' != 'Release' And Exists('..\core\target\debug\tdrive_core.dll')">
+    <Content Include="..\core\target\debug\tdrive_core.dll" Link="tdrive_core.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' != 'Release' And !Exists('..\core\target\debug\tdrive_core.dll') And Exists('..\core\target\release\tdrive_core.dll')">
+    <Content Include="..\core\target\release\tdrive_core.dll" Link="tdrive_core.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
