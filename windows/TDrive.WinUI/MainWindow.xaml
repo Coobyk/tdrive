@@ -294,6 +294,10 @@
                                         <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="18" Foreground="{x:Bind IconForeground, Mode=OneWay}" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
                                         <FontIcon Glyph="{x:Bind FolderBadgeGlyph, Mode=OneWay}" FontSize="8" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="{x:Bind FolderBadgeVisibility, Mode=OneWay}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,2,2" />
                                         <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" Visibility="{x:Bind ThumbnailVisibility, Mode=OneWay}" />
+                                        <ProgressBar Minimum="0" Maximum="100" Height="3" Margin="1,0,1,1" VerticalAlignment="Bottom"
+                                                     Value="{x:Bind PlaybackResumePercent, Mode=OneWay}"
+                                                     Visibility="{x:Bind PlaybackResumeVisibility, Mode=OneWay}"
+                                                     ToolTipService.ToolTip="{x:Bind PlaybackResumeText, Mode=OneWay}" />
                                     </Grid>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
@@ -345,6 +349,10 @@
                                             <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="36" Foreground="{x:Bind IconForeground, Mode=OneWay}" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
                                             <FontIcon Glyph="{x:Bind FolderBadgeGlyph, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="{x:Bind FolderBadgeVisibility, Mode=OneWay}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,8,8" />
                                             <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" Visibility="{x:Bind ThumbnailVisibility, Mode=OneWay}" />
+                                            <ProgressBar Minimum="0" Maximum="100" Height="4" Margin="2,0,2,2" VerticalAlignment="Bottom"
+                                                         Value="{x:Bind PlaybackResumePercent, Mode=OneWay}"
+                                                         Visibility="{x:Bind PlaybackResumeVisibility, Mode=OneWay}"
+                                                         ToolTipService.ToolTip="{x:Bind PlaybackResumeText, Mode=OneWay}" />
                                         </Grid>
                                         <TextBlock Grid.Row="1" Text="{x:Bind Name}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Grid.Row="2" Text="{x:Bind SizeText}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -591,7 +599,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <Grid Grid.Row="0" Padding="18,12" Background="#99000000" ColumnSpacing="8">
+            <Grid x:Name="ViewerHeader" Grid.Row="0" Padding="18,12" Background="#99000000" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -610,11 +618,12 @@
                     <Button x:Name="ViewerZoomInBtn" Content="+" Width="34" Click="ViewerZoomIn_Click" ToolTipService.ToolTip="Zoom in" />
                     <Button x:Name="ViewerDownloadBtn" Content="Download" Click="ViewerDownload_Click" />
                     <Button x:Name="ViewerStreamBtn" Content="Play externally" Click="ViewerStream_Click" />
+                    <Button x:Name="ViewerFullscreenBtn" Content="Full screen" Visibility="Collapsed" Click="ViewerFullscreen_Click" ToolTipService.ToolTip="Toggle full screen (F)" />
                     <Button x:Name="ViewerDetailsBtn" Content="Details" Click="ViewerDetails_Click" />
                     <Button Content="✕" Width="36" Click="ViewerClose_Click" ToolTipService.ToolTip="Close (Esc)" />
                 </StackPanel>
             </Grid>
-            <Border Grid.Row="1" Margin="34,20,34,28" CornerRadius="10" Background="#F0181818" BorderBrush="#44FFFFFF" BorderThickness="1">
+            <Border x:Name="ViewerContentBorder" Grid.Row="1" Margin="34,20,34,28" CornerRadius="10" Background="#F0181818" BorderBrush="#44FFFFFF" BorderThickness="1">
                 <Grid x:Name="ViewerPanSurface" Background="Transparent"
                       PointerPressed="ViewerSurface_PointerPressed"
                       PointerMoved="ViewerSurface_PointerMoved"
@@ -628,10 +637,48 @@
                             </TransformGroup>
                         </Image.RenderTransform>
                     </Image>
+                    <MediaPlayerElement
+                        x:Name="VideoPlayer"
+                        Visibility="Collapsed"
+                        Stretch="Uniform"
+                        AutoPlay="False"
+                        AreTransportControlsEnabled="True"
+                        RequestedTheme="Dark">
+                        <MediaPlayerElement.Resources>
+                            <SolidColorBrush x:Key="MediaTransportControlsPanelBackground" Color="#CC101010" />
+                            <SolidColorBrush x:Key="MediaTransportControlsFlyoutBackground" Color="#F0181818" />
+                            <SolidColorBrush x:Key="MediaTransportControlsBorderBrush" Color="#44FFFFFF" />
+                            <SolidColorBrush x:Key="MediaTransportControlsFillMediaText" Color="#F2FFFFFF" />
+                            <SolidColorBrush x:Key="MediaTransportControlsFillTimeElapsedText" Color="#B3FFFFFF" />
+                        </MediaPlayerElement.Resources>
+                        <MediaPlayerElement.TransportControls>
+                            <MediaTransportControls
+                                IsCompact="False"
+                                ShowAndHideAutomatically="True"
+                                IsSeekBarVisible="True"
+                                IsSeekEnabled="True"
+                                IsVolumeButtonVisible="True"
+                                IsVolumeEnabled="True"
+                                IsPlaybackRateButtonVisible="True"
+                                IsPlaybackRateEnabled="True"
+                                IsSkipBackwardButtonVisible="True"
+                                IsSkipBackwardEnabled="True"
+                                IsSkipForwardButtonVisible="True"
+                                IsSkipForwardEnabled="True"
+                                IsFastForwardButtonVisible="False"
+                                IsFastRewindButtonVisible="False"
+                                IsNextTrackButtonVisible="False"
+                                IsPreviousTrackButtonVisible="False"
+                                IsRepeatButtonVisible="False"
+                                IsStopButtonVisible="False"
+                                IsZoomButtonVisible="False" />
+                        </MediaPlayerElement.TransportControls>
+                    </MediaPlayerElement>
                     <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                         <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
                         <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />
                         <TextBlock x:Name="ViewerMessageText" Text="Loading preview..." TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button x:Name="ViewerExternalFallbackBtn" Content="Open externally" Visibility="Collapsed" HorizontalAlignment="Center" Click="ViewerStream_Click" />
                     </StackPanel>
                 </Grid>
             </Border>

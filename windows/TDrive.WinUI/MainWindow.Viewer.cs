@@ -28,6 +28,7 @@ public sealed partial class MainWindow
 
     private void OpenViewer(string fileId)
     {
+        EndVideoSession(savePosition: true);
         if (!_filesById.TryGetValue(fileId, out var file) || file.Tombstoned) return;
         _viewerFileId = fileId;
         _viewerKind = file.IsImage ? ViewerKind.Image : file.IsVideo ? ViewerKind.Video : ViewerKind.Other;
@@ -37,18 +38,23 @@ public sealed partial class MainWindow
         ViewerImage.Source = null;
         ViewerImage.Visibility = Visibility.Collapsed;
         ViewerMessagePanel.Visibility = Visibility.Visible;
+        ViewerExternalFallbackBtn.Visibility = Visibility.Collapsed;
         ViewerLoadingRing.Visibility = _viewerKind == ViewerKind.Other && !file.HasPreview ? Visibility.Collapsed : Visibility.Visible;
         ViewerLoadingRing.IsActive = ViewerLoadingRing.Visibility == Visibility.Visible;
         ViewerMessageIcon.Visibility = _viewerKind == ViewerKind.Other ? Visibility.Visible : Visibility.Collapsed;
         ViewerMessageText.Text = _viewerKind switch
         {
             ViewerKind.Image => "Loading image preview...",
-            ViewerKind.Video => "Loading video preview frame...",
+            ViewerKind.Video => "Preparing video stream...",
             _ => "No inline preview is available for this file type. Use Download or Details below."
         };
         UpdateViewerChrome();
 
-        if (_viewerKind != ViewerKind.Other || file.HasPreview)
+        if (_viewerKind == ViewerKind.Video)
+        {
+            BeginVideoPlayback(fileId);
+        }
+        else if (_viewerKind == ViewerKind.Image || file.HasPreview)
         {
             _core.FetchPreview(fileId);
         }
@@ -61,6 +67,7 @@ public sealed partial class MainWindow
         ViewerSubtitleText.Text = $"{GetFolderPath(file.Parent)} · {UnadoptedDto.FormatBytes(file.LogicalSize)} · zoom {_viewerZoom:0.##}×";
         ViewerZoomLabel.Content = $"{_viewerZoom * 100:0}%";
         ViewerStreamBtn.Visibility = _viewerKind == ViewerKind.Video ? Visibility.Visible : Visibility.Collapsed;
+        ViewerFullscreenBtn.Visibility = _viewerKind == ViewerKind.Video ? Visibility.Visible : Visibility.Collapsed;
         var imageControls = _viewerKind == ViewerKind.Image ? Visibility.Visible : Visibility.Collapsed;
         ViewerZoomLabel.Visibility = imageControls;
         var siblings = ViewableSiblings();
@@ -107,6 +114,7 @@ public sealed partial class MainWindow
 
     private void CloseViewer()
     {
+        EndVideoSession(savePosition: true);
         ViewerOverlay.Visibility = Visibility.Collapsed;
         ViewerImage.Source = null;
         _viewerFileId = null;
@@ -136,11 +144,17 @@ public sealed partial class MainWindow
 
     private bool TryHandleViewerKey(KeyRoutedEventArgs e)
     {
+        if (_viewerKind == ViewerKind.Video && !IsCtrlDown() && TryHandleVideoKey(e))
+        {
+            return true;
+        }
+
         var handled = true;
         switch (e.Key)
         {
             case VirtualKey.Escape:
-                CloseViewer();
+                if (_playerFullscreen) SetPlayerFullscreen(false);
+                else CloseViewer();
                 break;
             case VirtualKey.Left:
                 ViewerStep(-1);
@@ -192,7 +206,15 @@ public sealed partial class MainWindow
 
     private void ViewerStream_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewerFileId is not null) _core.Stream(_viewerFileId);
+        if (_viewerFileId is null) return;
+        if (_playerFileId == _viewerFileId && _playerStreamInfo is not null)
+        {
+            OpenExternalStream(_playerStreamInfo);
+        }
+        else
+        {
+            QueueStreamRequest(_viewerFileId, StreamRequestPurpose.ExternalHandoff);
+        }
     }
 
     private void ViewerDetails_Click(object sender, RoutedEventArgs e)

@@ -66,7 +66,11 @@ public sealed partial class MainWindow : Window
         UpdateSelectionActionBar();
 
         _core.EventReceived += OnCoreEvent;
-        Closed += (_, _) => _core.Dispose();
+        Closed += (_, _) =>
+        {
+            ShutdownVideoPlayer();
+            _core.Dispose();
+        };
 
         BootstrapCore();
         _ = CheckForUpdatesOnStartupAsync();
@@ -264,6 +268,7 @@ public sealed partial class MainWindow : Window
                     _clipboard = null;
                     PasteToolbarBtn.IsEnabled = false;
                     _thumbRequested.Clear();
+                    _playbackPositionRequested.Clear();
                     TitleSubtitle.Text = $"· {info.Title}";
                     if (_config is not null && _config.LastChannelId != info.Id)
                     {
@@ -354,16 +359,11 @@ public sealed partial class MainWindow : Window
                 break;
 
             case "StreamUrl":
-                var streamUrl = root.GetProperty("url").GetString() ?? "";
-                if (!string.IsNullOrEmpty(streamUrl))
-                {
-                    ShowInfo("Stream ready", streamUrl, InfoBarSeverity.Success, copyText: streamUrl);
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo(streamUrl) { UseShellExecute = true });
-                    }
-                    catch { }
-                }
+                HandleStreamUrlEvent(root);
+                break;
+
+            case "PlaybackPosition":
+                HandlePlaybackPositionEvent(root);
                 break;
 
             case "DavUrl":
@@ -549,6 +549,11 @@ public sealed partial class MainWindow : Window
         var files = filesQuery.Select(f =>
         {
             var vm = CreateFileViewModel(f, globalSearch ? GetFolderPath(f.Parent) : string.Empty);
+            if (f.IsVideo)
+            {
+                vm.PlaybackPosition = CachedPlaybackPosition(f.Id);
+                RequestPlaybackPositionIfNeeded(f.Id);
+            }
             if (_thumbPaths.TryGetValue(f.Id, out var path) && File.Exists(path))
             {
                 vm.Thumbnail = new BitmapImage(new Uri(path));
@@ -1389,17 +1394,24 @@ public sealed partial class MainWindow : Window
 
     private void AddAccount_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewerOverlay.Visibility == Visibility.Visible) CloseViewer();
         _currentChannel = null;
         _core.AddAccount();
         ShowOnboardingPanel(AuthPhonePanel);
     }
 
-    private void SignOut_Click(object sender, RoutedEventArgs e) => _core.SignOut();
+    private void SignOut_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewerOverlay.Visibility == Visibility.Visible) CloseViewer();
+        ShutdownVideoPlayer();
+        _core.SignOut();
+    }
 
     private void SwitchAccount_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string id })
         {
+            if (ViewerOverlay.Visibility == Visibility.Visible) CloseViewer();
             _currentChannel = null;
             ShowOnboardingPanel(ConnectingPanel, "Switching account...");
             _core.SwitchAccount(id);

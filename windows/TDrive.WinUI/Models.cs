@@ -139,6 +139,41 @@ public sealed class FileDto
     public bool IsVideo { get; set; }
 }
 
+public sealed class PlaybackPositionDto
+{
+    [JsonPropertyName("drive_id")]
+    public long DriveId { get; set; }
+
+    [JsonPropertyName("object_id")]
+    public string ObjectId { get; set; } = string.Empty;
+
+    [JsonPropertyName("position_seconds")]
+    public double PositionSeconds { get; set; }
+
+    [JsonPropertyName("duration_seconds")]
+    public double DurationSeconds { get; set; }
+
+    [JsonPropertyName("updated_at")]
+    public long UpdatedAt { get; set; }
+
+    public bool IsPartial => PositionSeconds > 0.5 &&
+        (DurationSeconds <= 0 || PositionSeconds < DurationSeconds * 0.95);
+
+    public double ProgressPercent => DurationSeconds > 0
+        ? Math.Clamp(PositionSeconds * 100.0 / DurationSeconds, 0.0, 100.0)
+        : 0.0;
+
+    public string ResumeLabel => $"Resume {FormatTimestamp(PositionSeconds)}";
+
+    public static string FormatTimestamp(double seconds)
+    {
+        var span = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return span.TotalHours >= 1
+            ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}"
+            : $"{span.Minutes}:{span.Seconds:00}";
+    }
+}
+
 public sealed class TrashDto
 {
     [JsonPropertyName("object_id")]
@@ -266,6 +301,7 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
     private int _folderColor;
     private int _folderBadge;
     private bool _isFavorite;
+    private PlaybackPositionDto? _playbackPosition;
 
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
@@ -295,6 +331,7 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
             var parts = new List<string>();
             if (Encrypted) parts.Add("Encrypted");
             if (PartCount > 1) parts.Add($"{PartCount} parts");
+            if (PlaybackPosition?.IsPartial == true) parts.Add(PlaybackPosition.ResumeLabel);
             if (IsFavorite) parts.Add("Pinned");
             return string.Join(" · ", parts);
         }
@@ -343,6 +380,25 @@ public sealed class DriveEntryViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(FolderBadgeVisibility));
         }
     }
+
+    public PlaybackPositionDto? PlaybackPosition
+    {
+        get => _playbackPosition;
+        set
+        {
+            if (Equals(_playbackPosition, value)) return;
+            _playbackPosition = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PlaybackResumeVisibility));
+            OnPropertyChanged(nameof(PlaybackResumePercent));
+            OnPropertyChanged(nameof(PlaybackResumeText));
+            OnPropertyChanged(nameof(BadgesText));
+        }
+    }
+
+    public Visibility PlaybackResumeVisibility => PlaybackPosition?.IsPartial == true ? Visibility.Visible : Visibility.Collapsed;
+    public double PlaybackResumePercent => PlaybackPosition?.ProgressPercent ?? 0.0;
+    public string PlaybackResumeText => PlaybackPosition?.ResumeLabel ?? string.Empty;
 
     public bool IsFavorite
     {
