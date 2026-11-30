@@ -175,15 +175,49 @@ impl Worker {
             return Err(anyhow!("no body messages for this file"));
         }
         stream::ensure_server(self.remote()?).await?;
-        let url = stream::open(stream::Session {
+        let preview = self
+            .namespace
+            .renditions
+            .get(obj)
+            .and_then(|m| {
+                m.get(wire::RENDITION_PREVIEW)
+                    .or_else(|| m.get(wire::RENDITION_THUMB))
+            })
+            .map(|(id, r)| stream::PreviewSource {
+                parts: vec![(*id, r.size)],
+                stored_size: r.size,
+                encrypted: r.encrypted,
+            });
+        let has_preview = preview.is_some();
+        let name = file.name.clone();
+        let url = stream::open(stream::Session::new(
             parts,
-            plaintext_size: file.logical_size(),
-            name: file.name,
-            encrypted: file.encrypted,
-            source: None,
-            mime_type: String::new(),
-        })?;
-        self.emit(Event::StreamUrl { url });
+            file.logical_size(),
+            file.name,
+            file.encrypted,
+            self.channel_id,
+            obj.to_string(),
+            file.upload_time,
+            preview,
+        ))?;
+        let token = stream::token_from_url(&url).unwrap_or_default();
+        let hls_url = if stream::needs_transmux(&name) {
+            stream::hls_url(token).ok()
+        } else {
+            None
+        };
+        let preview_url = if has_preview {
+            stream::preview_url(token).ok()
+        } else {
+            None
+        };
+        self.emit(Event::StreamUrl {
+            url,
+            hls_url,
+            preview_url,
+            mime_type: stream::mime_type(&name),
+            ffmpeg_available: stream::ffmpeg_available(),
+        });
         Ok(())
     }
 }

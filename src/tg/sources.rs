@@ -699,14 +699,15 @@ impl Worker {
             anyhow::bail!("Telegram does not allow this media to be streamed");
         }
         stream::ensure_server(self.remote()?).await?;
-        let url = stream::open(stream::Session {
-            parts: Vec::new(),
-            plaintext_size: item.size,
-            name: item.name,
-            encrypted: false,
-            source: Some((peer_ref(&conn), msg_id)),
-            mime_type: item.mime_type,
-        })?;
+        let url = stream::open(stream::Session::new_source(
+            item.size,
+            item.name,
+            item.mime_type,
+            peer_ref(&conn),
+            msg_id,
+            conn.id,
+            item.date,
+        ))?;
         self.emit(Event::SourceStreamUrl { url, msg_id });
         Ok(())
     }

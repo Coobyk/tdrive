@@ -103,6 +103,9 @@ pub fn range(v: Option<&str>, total: u64) -> Range {
         let Ok(n) = b.parse::<u64>() else {
             return Range::Unsatisfiable;
         };
+        if n == 0 {
+            return Range::Unsatisfiable;
+        }
         (total.saturating_sub(n), total)
     } else {
         let Ok(s) = a.parse::<u64>() else {
@@ -116,6 +119,9 @@ pub fn range(v: Option<&str>, total: u64) -> Range {
                 Err(_) => return Range::Unsatisfiable,
             }
         };
+        if e <= s {
+            return Range::Unsatisfiable;
+        }
         (s, e)
     };
     if span.0 >= total && span.0 > 0 {
@@ -133,13 +139,18 @@ fn reason(code: u16) -> &'static str {
         206 => "Partial Content",
         207 => "Multi-Status",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
         411 => "Length Required",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
         431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
@@ -183,4 +194,24 @@ pub async fn respond_len(
 /// Reply with a bare status line (no body).
 pub async fn reply(sock: &mut TcpStream, code: u16) -> Result<()> {
     respond(sock, code, &[], &[]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_parser_handles_prefix_open_and_suffix() {
+        assert_eq!(range(Some("bytes=2-4"), 10), Range::Span(2, 5));
+        assert_eq!(range(Some("bytes=2-"), 10), Range::Span(2, 10));
+        assert_eq!(range(Some("bytes=-3"), 10), Range::Span(7, 10));
+        assert_eq!(range(None, 10), Range::Full);
+    }
+
+    #[test]
+    fn range_parser_rejects_empty_inverted_and_eof_ranges() {
+        assert_eq!(range(Some("bytes=-0"), 10), Range::Unsatisfiable);
+        assert_eq!(range(Some("bytes=8-3"), 10), Range::Unsatisfiable);
+        assert_eq!(range(Some("bytes=10-"), 10), Range::Unsatisfiable);
+    }
 }

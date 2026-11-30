@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tdrive::config::{self, AppConfig, InstanceLock};
+use tdrive::playback::PlaybackPosition;
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
 use tdrive::sources::{SourceCandidate, SourceConnection, SourceMediaPage, SourceOrganization, SourcePeerKind, SourceTopicPage};
 use tdrive::tg::{self, ChannelInfo, Command, DriveKind, Event, TransferState};
@@ -345,6 +346,16 @@ pub enum CommandDto {
     Stream {
         obj: String,
     },
+    GetPlaybackPosition {
+        drive_id: i64,
+        object_id: String,
+    },
+    SetPlaybackPosition {
+        drive_id: i64,
+        object_id: String,
+        position_seconds: f64,
+        duration_seconds: f64,
+    },
     BackupPhotos {
         paths: Vec<String>,
     },
@@ -528,6 +539,24 @@ impl From<CommandDto> for Command {
             CommandDto::FetchPreview { file_id } => Command::FetchPreview { file_id },
             CommandDto::Adopt { msg_id, parent } => Command::Adopt { msg_id, parent },
             CommandDto::Stream { obj } => Command::Stream { obj },
+            CommandDto::GetPlaybackPosition {
+                drive_id,
+                object_id,
+            } => Command::GetPlaybackPosition {
+                drive_id,
+                object_id,
+            },
+            CommandDto::SetPlaybackPosition {
+                drive_id,
+                object_id,
+                position_seconds,
+                duration_seconds,
+            } => Command::SetPlaybackPosition {
+                drive_id,
+                object_id,
+                position_seconds,
+                duration_seconds,
+            },
             CommandDto::BackupPhotos { paths } => Command::BackupPhotos {
                 paths: paths.into_iter().map(PathBuf::from).collect(),
             },
@@ -722,6 +751,15 @@ pub enum EventDto {
     },
     StreamUrl {
         url: String,
+        hls_url: Option<String>,
+        preview_url: Option<String>,
+        mime_type: String,
+        ffmpeg_available: bool,
+    },
+    PlaybackPosition {
+        drive_id: i64,
+        object_id: String,
+        position: Option<PlaybackPosition>,
     },
     SourceCandidates {
         candidates: Vec<SourceCandidate>,
@@ -843,7 +881,28 @@ impl From<Event> for EventDto {
             Event::SyncState { active } => Self::SyncState { active },
             Event::Status { message } => Self::Status { message },
             Event::OptimizePlan { dead, scanned } => Self::OptimizePlan { dead, scanned },
-            Event::StreamUrl { url } => Self::StreamUrl { url },
+            Event::StreamUrl {
+                url,
+                hls_url,
+                preview_url,
+                mime_type,
+                ffmpeg_available,
+            } => Self::StreamUrl {
+                url,
+                hls_url,
+                preview_url,
+                mime_type,
+                ffmpeg_available,
+            },
+            Event::PlaybackPosition {
+                drive_id,
+                object_id,
+                position,
+            } => Self::PlaybackPosition {
+                drive_id,
+                object_id,
+                position,
+            },
             Event::SourceCandidates(candidates) => Self::SourceCandidates { candidates },
             Event::SourcesList {
                 sources,
@@ -1048,6 +1107,8 @@ mod tests {
             r#"{"cmd":"Mkdir","parent":"","name":"Docs"}"#,
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
+            r#"{"cmd":"GetPlaybackPosition","drive_id":7,"object_id":"f:10"}"#,
+            r#"{"cmd":"SetPlaybackPosition","drive_id":7,"object_id":"f:10","position_seconds":12.5,"duration_seconds":100.0}"#,
             r#"{"cmd":"ListAccounts"}"#,
             r#"{"cmd":"SourceCandidates"}"#,
             r#"{"cmd":"SourceConnectPublic","input":"@publicname"}"#,
@@ -1078,6 +1139,36 @@ mod tests {
         assert_eq!(v["info"]["kind"], "broadcast");
         assert_eq!(v["info"]["is_personal"], true);
         assert_eq!(v["pending_uploads"], 2);
+    }
+
+    #[test]
+    fn stream_and_playback_events_serialize_metadata() {
+        let stream = EventDto::from(Event::StreamUrl {
+            url: "http://127.0.0.1:1/stream/tok/a.mkv".into(),
+            hls_url: Some("http://127.0.0.1:1/hls/tok/master.m3u8".into()),
+            preview_url: Some("http://127.0.0.1:1/preview/tok".into()),
+            mime_type: "video/x-matroska".into(),
+            ffmpeg_available: true,
+        });
+        let v = serde_json::to_value(stream).unwrap();
+        assert_eq!(v["event"], "StreamUrl");
+        assert_eq!(v["mime_type"], "video/x-matroska");
+        assert!(v["hls_url"].is_string());
+
+        let pos = EventDto::from(Event::PlaybackPosition {
+            drive_id: 7,
+            object_id: "f:10".into(),
+            position: Some(PlaybackPosition {
+                drive_id: 7,
+                object_id: "f:10".into(),
+                position_seconds: 12.5,
+                duration_seconds: 100.0,
+                updated_at: 99,
+            }),
+        });
+        let v = serde_json::to_value(pos).unwrap();
+        assert_eq!(v["event"], "PlaybackPosition");
+        assert_eq!(v["position"]["position_seconds"], 12.5);
     }
 
     #[test]

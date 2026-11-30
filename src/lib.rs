@@ -12,6 +12,7 @@ mod http;
 mod input;
 mod journal;
 mod ops;
+pub mod playback;
 pub mod project;
 mod remote;
 pub mod sources;

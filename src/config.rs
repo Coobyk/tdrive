@@ -411,6 +411,12 @@ pub fn journal_path() -> Result<PathBuf> {
     Ok(active_dir()?.join("journal.json"))
 }
 
+/// Per-device playback position memory. Drive ids are globally unique, so
+/// this intentionally lives at the data root rather than in one account slot.
+pub fn playback_positions_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("playback_positions.json"))
+}
+
 /// Whole-file ciphertext staging — account dir, never tmpfs (a 40 GiB
 /// staged ciphertext would live in RAM under /tmp).
 pub fn staging_dir() -> Result<PathBuf> {
