@@ -11,6 +11,7 @@ mod http;
 #[cfg(feature = "gui")]
 mod input;
 mod journal;
+pub mod mountos;
 mod ops;
 pub mod project;
 mod remote;
