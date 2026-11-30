@@ -115,6 +115,11 @@
                         <FontIcon Glyph="&#xE753;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="Media" Tag="media">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE91B;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Drives" Tag="drives">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xEDA2;" />
@@ -360,6 +365,89 @@
                         <FontIcon Glyph="&#xE8B7;" FontSize="40" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                         <TextBlock Text="This folder is empty" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
                         <TextBlock Text="Drop files here or right-click for upload and folder actions." Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Page: Drive-wide Media Gallery -->
+                <Grid x:Name="MediaGalleryPage" Grid.Row="0" Padding="24,16" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Media" Style="{StaticResource TitleTextBlockStyle}" />
+                            <TextBlock Text="All photos and videos across this drive, newest first." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Refresh" VerticalAlignment="Center" Click="GalleryRefresh_Click" />
+                    </Grid>
+
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <ToggleButton x:Name="GalleryFilterAll" Tag="all" Content="All" Padding="14,5" IsChecked="True" Click="GalleryFilter_Click" />
+                            <ToggleButton x:Name="GalleryFilterPhotos" Tag="photos" Content="Photos" Padding="14,5" Click="GalleryFilter_Click" />
+                            <ToggleButton x:Name="GalleryFilterVideos" Tag="videos" Content="Videos" Padding="14,5" Click="GalleryFilter_Click" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" x:Name="GalleryStatsLabel" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+                        <ProgressRing Grid.Column="2" x:Name="GalleryLoadingRing" Width="18" Height="18" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <GridView
+                        x:Name="GalleryGridView"
+                        Grid.Row="2"
+                        IsItemClickEnabled="True"
+                        SelectionMode="Single"
+                        ItemClick="GalleryItem_Click"
+                        Loaded="GalleryGridView_Loaded"
+                        ContainerContentChanging="GalleryGridView_ContainerContentChanging">
+                        <GridView.GroupStyle>
+                            <GroupStyle HidesIfEmpty="True">
+                                <GroupStyle.HeaderTemplate>
+                                    <DataTemplate x:DataType="local:GalleryGroupViewModel">
+                                        <TextBlock Text="{x:Bind Title}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="4,16,0,8" />
+                                    </DataTemplate>
+                                </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                        </GridView.GroupStyle>
+                        <GridView.ItemTemplate>
+                            <DataTemplate x:DataType="local:DriveEntryViewModel">
+                                <Border Width="168" Height="190" Margin="4" Padding="8" CornerRadius="9"
+                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1">
+                                    <Grid RowSpacing="7">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Grid Grid.Row="0" CornerRadius="6" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                            <FontIcon Glyph="{x:Bind IconGlyph}" FontSize="38" Foreground="{x:Bind IconForeground, Mode=OneWay}" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" Visibility="{x:Bind ThumbnailVisibility, Mode=OneWay}" />
+                                        </Grid>
+                                        <TextBlock Grid.Row="1" Text="{x:Bind Name}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Row="2" Text="{x:Bind ParentPath}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </GridView.ItemTemplate>
+                    </GridView>
+
+                    <StackPanel x:Name="GalleryEmptyPanel" Grid.Row="2" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+                        <FontIcon Glyph="&#xE91B;" FontSize="42" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        <TextBlock Text="No media found" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="Photos and videos anywhere in this drive will appear here after sync." Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
                     </StackPanel>
                 </Grid>
 

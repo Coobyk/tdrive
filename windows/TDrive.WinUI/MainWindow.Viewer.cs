@@ -8,6 +8,8 @@ namespace TDrive.WinUI;
 
 public sealed partial class MainWindow
 {
+    private List<string>? _viewerScopeIds;
+
     private DriveEntryViewModel CreateFileViewModel(FileDto file, string parentPath = "") => new()
     {
         Id = file.Id,
@@ -27,6 +29,12 @@ public sealed partial class MainWindow
     };
 
     private void OpenViewer(string fileId)
+    {
+        _viewerScopeIds = null;
+        OpenViewerCore(fileId);
+    }
+
+    private void OpenViewerCore(string fileId)
     {
         if (!_filesById.TryGetValue(fileId, out var file) || file.Tombstoned) return;
         _viewerFileId = fileId;
@@ -63,14 +71,27 @@ public sealed partial class MainWindow
         ViewerStreamBtn.Visibility = _viewerKind == ViewerKind.Video ? Visibility.Visible : Visibility.Collapsed;
         var imageControls = _viewerKind == ViewerKind.Image ? Visibility.Visible : Visibility.Collapsed;
         ViewerZoomLabel.Visibility = imageControls;
+        UpdateViewerNavButtons();
+    }
+
+    private void UpdateViewerNavButtons()
+    {
         var siblings = ViewableSiblings();
         ViewerPrevBtn.IsEnabled = siblings.Count > 1;
-        ViewerNextBtn.IsEnabled = siblings.Count > 1;
+        ViewerNextBtn.IsEnabled = siblings.Count > 1 || (_viewerScopeIds is not null && !_galleryEnd);
     }
 
     private List<FileDto> ViewableSiblings()
     {
         if (_viewerFileId is null || !_filesById.TryGetValue(_viewerFileId, out var current)) return [];
+        if (_viewerScopeIds is not null)
+        {
+            return _viewerScopeIds
+                .Select(id => _filesById.TryGetValue(id, out var file) ? file : null)
+                .OfType<FileDto>()
+                .Where(f => !f.Tombstoned && (f.IsImage || f.IsVideo || f.HasPreview))
+                .ToList();
+        }
         return _filesById.Values
             .Where(f => !f.Tombstoned && f.Parent == current.Parent && (f.IsImage || f.IsVideo || f.HasPreview))
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
@@ -110,6 +131,7 @@ public sealed partial class MainWindow
         ViewerOverlay.Visibility = Visibility.Collapsed;
         ViewerImage.Source = null;
         _viewerFileId = null;
+        _viewerScopeIds = null;
         _viewerPanning = false;
     }
 
@@ -171,8 +193,13 @@ public sealed partial class MainWindow
         if (siblings.Count == 0 || _viewerFileId is null) return;
         var index = siblings.FindIndex(f => f.Id == _viewerFileId);
         if (index < 0) return;
+        if (direction > 0 && index == siblings.Count - 1 && _viewerScopeIds is not null && !_galleryEnd)
+        {
+            RequestNextGalleryPage();
+            return;
+        }
         var next = siblings[(index + direction + siblings.Count) % siblings.Count];
-        OpenViewer(next.Id);
+        OpenViewerCore(next.Id);
     }
 
     private void ViewerPrev_Click(object sender, RoutedEventArgs e) => ViewerStep(-1);

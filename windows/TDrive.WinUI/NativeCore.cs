@@ -266,6 +266,8 @@ public sealed class NativeCore : IDisposable
         Dispatch(new { cmd = "EnableEncryption", password, hint });
     public void JoinInvite(string link) => Dispatch(new { cmd = "JoinInvite", link });
     public void FetchThumbnail(string fileId) => Dispatch(new { cmd = "FetchThumbnail", file_id = fileId });
+    public void FetchGalleryPage(string requestId, string filter, string? cursor, int limit) =>
+        Dispatch(new { cmd = "GalleryPage", request_id = requestId, filter, cursor, limit });
     public void FetchPreview(string fileId) => Dispatch(new { cmd = "FetchPreview", file_id = fileId });
     public void Adopt(long msgId, string parent) => Dispatch(new { cmd = "Adopt", msg_id = msgId, parent });
     public void Stream(string obj) => Dispatch(new { cmd = "Stream", obj });
