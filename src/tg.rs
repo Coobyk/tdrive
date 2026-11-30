@@ -41,7 +41,9 @@ mod upload;
 mod vault;
 mod vfs;
 
-pub(crate) use media::{is_image_name, is_video_name};
+pub(crate) use media::is_image_name;
+#[cfg(feature = "gui")]
+pub(crate) use media::is_video_name;
 
 pub const MAX_PART_BYTES: i64 = 1900 * 1024 * 1024;
 pub const LARGE_FILE_MAX_BYTES: i64 = 40 * 1024 * 1024 * 1024;

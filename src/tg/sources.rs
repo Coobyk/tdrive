@@ -293,8 +293,32 @@ impl Worker {
     pub(super) async fn source_candidates(&mut self) -> Result<()> {
         let client = self.client()?.clone();
         let connected = self.sources.connected_map();
-        let mut dialogs = client.iter_dialogs();
         let mut out = Vec::new();
+        // Saved Messages is not guaranteed to appear in the dialog list on a
+        // fresh account, but it is always a valid source. Synthesize it from
+        // the self user instead of depending on dialog ordering/pinning.
+        let me = client.get_me().await?;
+        let saved_id = me.id().bare_id_unchecked();
+        let saved_existing = connected.get(&srcs::SourceKey {
+            kind: srcs::SourcePeerKind::Saved,
+            id: saved_id,
+        });
+        let saved = srcs::SourceCandidate {
+            kind: srcs::SourcePeerKind::Saved,
+            id: saved_id,
+            access_hash: 0,
+            title: "Saved Messages".into(),
+            username: me.username().unwrap_or("").to_string(),
+            forum: false,
+            protected: false,
+            connected: saved_existing.is_some(),
+            generation: saved_existing.map(|c| c.generation.clone()),
+        };
+        self.source_candidates_cache
+            .insert((srcs::SourcePeerKind::Saved, saved_id), saved.clone());
+        out.push(saved);
+
+        let mut dialogs = client.iter_dialogs();
         while let Some(dialog) = dialogs.next().await? {
             if out.len() >= srcs::MAX_DIALOG_CANDIDATES {
                 break;
@@ -307,7 +331,7 @@ impl Worker {
                     let tl::enums::User::User(raw) = &user.raw else {
                         continue;
                     };
-                    if raw.deleted {
+                    if raw.deleted || raw.is_self {
                         continue;
                     }
                     let kind = if raw.is_self {
@@ -482,7 +506,9 @@ impl Worker {
         id: i64,
         generation: String,
     ) -> Result<()> {
+        let conn = self.source_conn(kind, id, &generation)?;
         self.sources.disconnect(kind, id, &generation)?;
+        stream::close_source_sessions(peer_ref(&conn));
         self.save_sources()?;
         self.emit(Event::SourceDisconnected {
             peer_kind: kind,
@@ -612,31 +638,37 @@ impl Worker {
                 offset_date: offset_date as i32,
                 offset_id: offset_id as i32,
                 offset_topic: offset_topic as i32,
-                limit: limit as i32,
+                // Ask for one extra row where the API limit permits it; the
+                // total count alone cannot distinguish an exact final page.
+                limit: (limit + 1).min(srcs::MAX_PAGE_LIMIT) as i32,
             })
             .await?;
         let tl::enums::messages::ForumTopics::Topics(page) = res;
-        let mut topics = Vec::new();
-        let mut last_date = 0;
-        let mut last_msg = 0;
-        let mut last_topic = 0;
+        let mut entries = Vec::new();
         for topic in page.topics {
             let tl::enums::ForumTopic::Topic(t) = topic else {
                 continue;
             };
-            last_date = t.date;
-            last_msg = t.top_message;
-            last_topic = t.id;
-            topics.push(srcs::SourceForumTopic {
-                id: t.id as i64,
-                title: t.title,
-                icon_color: t.icon_color,
-                icon_emoji_id: t.icon_emoji_id.map(|x| x.to_string()).unwrap_or_default(),
-                closed: t.closed,
-                hidden: t.hidden,
-            });
+            entries.push((
+                srcs::SourceForumTopic {
+                    id: t.id as i64,
+                    title: t.title,
+                    icon_color: t.icon_color,
+                    icon_emoji_id: t.icon_emoji_id.map(|x| x.to_string()).unwrap_or_default(),
+                    closed: t.closed,
+                    hidden: t.hidden,
+                },
+                t.date,
+                t.top_message,
+            ));
         }
-        let has_more = topics.len() == limit && page.count as usize > topics.len();
+        let has_more = entries.len() > limit;
+        entries.truncate(limit);
+        let (last_topic, last_date, last_msg) = entries
+            .last()
+            .map(|(t, date, msg)| (t.id, *date, *msg))
+            .unwrap_or((0, 0, 0));
+        let topics = entries.into_iter().map(|(t, _, _)| t).collect();
         self.emit(Event::SourceTopicPage(srcs::SourceTopicPage {
             peer_kind: kind,
             peer_id: id,

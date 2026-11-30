@@ -61,6 +61,18 @@ pub async fn ensure_server(remote: Remote) -> Result<()> {
     Ok(())
 }
 
+/// Revoke every source-media session for a peer. Drive-file sessions have no
+/// source peer and are deliberately left untouched.
+pub fn close_source_sessions(peer: PeerRef) {
+    if let Some(server) = SERVER.get() {
+        server
+            .sessions
+            .lock()
+            .unwrap()
+            .retain(|_, session| session.source.map(|(p, _)| p) != Some(peer));
+    }
+}
+
 /// Register a session and return its stream URL.
 pub fn open(session: Session) -> Result<String> {
     let server = SERVER.get().context("stream server not started")?;

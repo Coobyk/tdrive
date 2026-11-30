@@ -1049,6 +1049,12 @@ mod tests {
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"ListAccounts"}"#,
+            r#"{"cmd":"SourceCandidates"}"#,
+            r#"{"cmd":"SourceConnectPublic","input":"@publicname"}"#,
+            r#"{"cmd":"SourceBrowse","kind":"channel","id":42,"generation":"g","limit":20,"media_kind":"videos","query":"x","topic_id":0}"#,
+            r#"{"cmd":"SourceTopics","kind":"supergroup","id":42,"generation":"g","limit":20}"#,
+            r#"{"cmd":"SourceStream","kind":"channel","id":42,"generation":"g","msg_id":7}"#,
+            r#"{"cmd":"SourceSave","kind":"channel","id":42,"generation":"g","msg_id":7,"parent":"","identity":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
         ];
         for raw in cases {
             let dto: CommandDto = serde_json::from_str(raw).expect(raw);

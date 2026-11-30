@@ -67,7 +67,7 @@ impl Remote {
     /// Stamp the returned guard after the send completes.
     async fn pace_op(&self) -> tokio::sync::MutexGuard<'_, Option<std::time::Instant>> {
         const OP_GAP: std::time::Duration = std::time::Duration::from_millis(300);
-        let mut last = self.op_pace.lock().await;
+        let last = self.op_pace.lock().await;
         if let Some(t) = *last {
             let wait = OP_GAP.saturating_sub(t.elapsed());
             if !wait.is_zero() {
