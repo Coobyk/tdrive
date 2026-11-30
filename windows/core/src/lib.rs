@@ -31,6 +31,7 @@ use tdrive::upload_queue::{UploadBatchFile, UploadBatchState, UploadFileState};
 struct CoreRuntime {
     tx: tokio::sync::mpsc::UnboundedSender<Command>,
     rx: Mutex<mpsc::Receiver<Event>>,
+    event_tx: mpsc::Sender<Event>,
     _lock: Mutex<Option<InstanceLock>>,
 }
 
@@ -94,6 +95,29 @@ impl From<ChannelInfo> for ChannelDto {
             title: c.title,
             is_personal: c.kind.is_personal(),
             kind: c.kind.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JoinRequestInfoDto {
+    pub user_id: i64,
+    pub access_hash: i64,
+    pub display_name: String,
+    pub username: String,
+    pub requested_at: i64,
+    pub about: String,
+}
+
+impl From<tg::JoinRequestInfo> for JoinRequestInfoDto {
+    fn from(r: tg::JoinRequestInfo) -> Self {
+        Self {
+            user_id: r.user_id,
+            access_hash: r.access_hash,
+            display_name: r.display_name,
+            username: r.username,
+            requested_at: r.requested_at,
+            about: r.about,
         }
     }
 }
@@ -372,6 +396,20 @@ pub enum CommandDto {
         title: String,
         #[serde(default)]
         require_approval: bool,
+    },
+    ExportInvite {
+        #[serde(default)]
+        require_approval: bool,
+    },
+    ListJoinRequests,
+    HideJoinRequest {
+        user_id: i64,
+        access_hash: i64,
+        approve: bool,
+    },
+    LeaveChannel {
+        id: i64,
+        access_hash: i64,
     },
     EmptyTrash,
     OptimizeDrive,
@@ -656,6 +694,34 @@ impl From<CommandDto> for Command {
                 title,
                 require_approval,
             },
+            CommandDto::ExportInvite { require_approval } => {
+                Command::ExportInvite { require_approval }
+            }
+            CommandDto::ListJoinRequests => {
+                let (reply, _rx) = mpsc::channel();
+                Command::ListJoinRequests { reply }
+            }
+            CommandDto::HideJoinRequest {
+                user_id,
+                access_hash,
+                approve,
+            } => {
+                let (reply, _rx) = mpsc::channel();
+                Command::HideJoinRequest {
+                    user_id,
+                    access_hash,
+                    approve,
+                    reply,
+                }
+            }
+            CommandDto::LeaveChannel { id, access_hash } => {
+                let (reply, _rx) = mpsc::channel();
+                Command::LeaveChannel {
+                    id,
+                    access_hash,
+                    reply,
+                }
+            }
             CommandDto::EmptyTrash => Command::EmptyTrash,
             CommandDto::OptimizeDrive => Command::OptimizeDrive,
             CommandDto::OptimizeApply => Command::OptimizeApply,
@@ -1138,6 +1204,14 @@ pub enum EventDto {
     JoinRequested {
         hash: String,
     },
+    JoinRequests {
+        requests: Vec<JoinRequestInfoDto>,
+    },
+    ShareActionResult {
+        action: String,
+        success: bool,
+        message: String,
+    },
     ThumbnailReady {
         file_id: String,
         path: String,
@@ -1331,6 +1405,18 @@ impl From<Event> for EventDto {
             },
             Event::InviteLink { link } => Self::InviteLink { link },
             Event::JoinRequested { hash } => Self::JoinRequested { hash },
+            Event::JoinRequests(requests) => Self::JoinRequests {
+                requests: requests.into_iter().map(JoinRequestInfoDto::from).collect(),
+            },
+            Event::ShareActionResult {
+                action,
+                success,
+                message,
+            } => Self::ShareActionResult {
+                action,
+                success,
+                message,
+            },
             Event::ThumbnailReady { file_id, path } => Self::ThumbnailReady {
                 file_id,
                 path: path.to_string_lossy().into_owned(),
@@ -1639,6 +1725,7 @@ pub extern "C" fn tdrive_core_spawn() -> *mut c_char {
     };
     let handle = tg::spawn();
     let (std_tx, std_rx) = mpsc::channel::<Event>();
+    let event_tx = std_tx.clone();
     let async_rx = handle.rx;
     std::thread::spawn(move || {
         while let Ok(ev) = async_rx.recv_blocking() {
@@ -1650,6 +1737,7 @@ pub extern "C" fn tdrive_core_spawn() -> *mut c_char {
     let _ = RUNTIME.set(CoreRuntime {
         tx: handle.tx,
         rx: Mutex::new(std_rx),
+        event_tx,
         _lock: Mutex::new(Some(lock)),
     });
     ok_json()
@@ -1675,6 +1763,122 @@ pub unsafe extern "C" fn tdrive_core_dispatch(json: *const c_char) -> *mut c_cha
         Ok(c) => c,
         Err(e) => return err_json(format!("invalid command: {e}")),
     };
+
+    if matches!(dto, CommandDto::ListJoinRequests) {
+        let (reply, rx) = mpsc::channel();
+        if rt.tx.send(Command::ListJoinRequests { reply }).is_err() {
+            return err_json("worker channel closed");
+        }
+        let events = rt.event_tx.clone();
+        std::thread::spawn(move || {
+            let ev = match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(Ok(requests)) => Event::JoinRequests(requests),
+                Ok(Err(message)) => Event::ShareActionResult {
+                    action: "list_join_requests".to_string(),
+                    success: false,
+                    message,
+                },
+                Err(_) => Event::ShareActionResult {
+                    action: "list_join_requests".to_string(),
+                    success: false,
+                    message: "timed out waiting for join requests".to_string(),
+                },
+            };
+            let _ = events.send(ev);
+        });
+        return ok_json();
+    }
+
+    if let CommandDto::HideJoinRequest {
+        user_id,
+        access_hash,
+        approve,
+    } = dto
+    {
+        let (reply, rx) = mpsc::channel();
+        if rt
+            .tx
+            .send(Command::HideJoinRequest {
+                user_id,
+                access_hash,
+                approve,
+                reply,
+            })
+            .is_err()
+        {
+            return err_json("worker channel closed");
+        }
+        let events = rt.event_tx.clone();
+        std::thread::spawn(move || {
+            let action = if approve {
+                "approve_join_request"
+            } else {
+                "deny_join_request"
+            }
+            .to_string();
+            let ev = match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(Ok(())) => Event::ShareActionResult {
+                    action: action.clone(),
+                    success: true,
+                    message: if approve {
+                        "Join request approved".to_string()
+                    } else {
+                        "Join request denied".to_string()
+                    },
+                },
+                Ok(Err(message)) => Event::ShareActionResult {
+                    action,
+                    success: false,
+                    message,
+                },
+                Err(_) => Event::ShareActionResult {
+                    action,
+                    success: false,
+                    message: "timed out waiting for Telegram".to_string(),
+                },
+            };
+            let _ = events.send(ev);
+        });
+        return ok_json();
+    }
+
+    if let CommandDto::LeaveChannel { id, access_hash } = dto {
+        let (reply, rx) = mpsc::channel();
+        if rt
+            .tx
+            .send(Command::LeaveChannel {
+                id,
+                access_hash,
+                reply,
+            })
+            .is_err()
+        {
+            return err_json("worker channel closed");
+        }
+        let events = rt.event_tx.clone();
+        std::thread::spawn(move || {
+            let ev = match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(Ok(())) => Event::ShareActionResult {
+                    action: "leave_drive".to_string(),
+                    success: true,
+                    message: "Left shared drive".to_string(),
+                },
+                Ok(Err(message)) => Event::ShareActionResult {
+                    action: "leave_drive".to_string(),
+                    success: false,
+                    message,
+                },
+                Err(_) => Event::ShareActionResult {
+                    action: "leave_drive".to_string(),
+                    success: false,
+                    message: "timed out waiting for Telegram".to_string(),
+                },
+            };
+            let _ = events.send(ev);
+        });
+        return ok_json();
+    }
+
     match rt.tx.send(dto.into()) {
         Ok(()) => ok_json(),
         Err(_) => err_json("worker channel closed"),
@@ -1749,6 +1953,10 @@ mod tests {
             r#"{"cmd":"SubmitCode","code":"12345"}"#,
             r#"{"cmd":"SubmitPassword","password":"secret"}"#,
             r#"{"cmd":"ListChannels"}"#,
+            r#"{"cmd":"ExportInvite","require_approval":true}"#,
+            r#"{"cmd":"ListJoinRequests"}"#,
+            r#"{"cmd":"HideJoinRequest","user_id":42,"access_hash":99,"approve":true}"#,
+            r#"{"cmd":"LeaveChannel","id":42,"access_hash":99}"#,
             r#"{"cmd":"OpenChannel","id":42,"access_hash":99,"title":"Drive","kind":"broadcast"}"#,
             r#"{"cmd":"Mkdir","parent":"","name":"Docs"}"#,
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
@@ -1783,6 +1991,30 @@ mod tests {
             let dto: CommandDto = serde_json::from_str(raw).expect(raw);
             let _cmd: Command = dto.into();
         }
+    }
+
+    #[test]
+    fn share_events_serialize_join_requests_and_action_results() {
+        let requests = EventDto::from(Event::JoinRequests(vec![tg::JoinRequestInfo {
+            user_id: 42,
+            access_hash: 99,
+            display_name: "Ada Lovelace".into(),
+            username: "ada".into(),
+            requested_at: 123,
+            about: "team access".into(),
+        }]));
+        let value = serde_json::to_value(requests).unwrap();
+        assert_eq!(value["event"], "JoinRequests");
+        assert_eq!(value["requests"][0]["display_name"], "Ada Lovelace");
+
+        let result = EventDto::from(Event::ShareActionResult {
+            action: "approve_join_request".into(),
+            success: true,
+            message: "approved".into(),
+        });
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(value["event"], "ShareActionResult");
+        assert_eq!(value["success"], true);
     }
 
     #[test]

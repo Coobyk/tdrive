@@ -1,0 +1,89 @@
+<UserControl
+    x:Class="TDrive.WinUI.SharingManagerView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:TDrive.WinUI">
+
+    <Grid MinWidth="480" MaxWidth="620">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Spacing="10">
+            <TextBlock Text="Invite link" Style="{StaticResource BodyStrongTextBlockStyle}" />
+            <TextBlock Text="Share this Telegram invite with people who should join the drive. Join-request links require approval before members can enter."
+                       TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <ToggleSwitch x:Name="RequireApprovalToggle"
+                          Header="Require admin approval"
+                          OnContent="Join requests required"
+                          OffContent="Open join link"
+                          IsOn="True" />
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="InviteLinkBox" Grid.Column="0" IsReadOnly="True" PlaceholderText="Invite link not loaded yet" TextWrapping="NoWrap" />
+                <Button Grid.Column="1" Content="Copy" Click="CopyInvite_Click" VerticalAlignment="Bottom" />
+            </Grid>
+        </StackPanel>
+
+        <Grid Grid.Row="1" Margin="0,18,0,8" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Pending join requests" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Refresh" Click="Refresh_Click" />
+            <Button Grid.Column="2" Content="Reload invite" Click="ReloadInvite_Click" />
+        </Grid>
+
+        <Grid Grid.Row="2" MinHeight="150" MaxHeight="290">
+            <ListView x:Name="JoinRequestsList" SelectionMode="None">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="local:JoinRequestDto">
+                        <Border Padding="10,8" Margin="0,3" CornerRadius="7"
+                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock Text="{x:Bind UsernameLabel}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="12" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock Text="{x:Bind RequestedLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind About}" FontSize="12" TextWrapping="Wrap" Visibility="{x:Bind AboutVisibility}" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Approve" Style="{StaticResource AccentButtonStyle}" Click="ApproveRequest_Click" VerticalAlignment="Center" />
+                                <Button Grid.Column="2" Content="Deny" Click="DenyRequest_Click" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+            <StackPanel x:Name="NoRequestsPanel" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+                <FontIcon Glyph="&#xE8FB;" FontSize="30" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                <TextBlock Text="No pending join requests" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.Row="3" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="SharingStatusText" Grid.Column="0" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+            <Button x:Name="LeaveDriveButton" Grid.Column="1" Content="Leave shared drive" Click="LeaveDrive_Click" />
+        </Grid>
+    </Grid>
+</UserControl>

@@ -693,6 +693,12 @@ pub enum Event {
     JoinRequested {
         hash: String,
     },
+    JoinRequests(Vec<JoinRequestInfo>),
+    ShareActionResult {
+        action: String,
+        success: bool,
+        message: String,
+    },
     ThumbnailReady {
         file_id: String,
         path: PathBuf,
