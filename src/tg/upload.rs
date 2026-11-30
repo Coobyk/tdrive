@@ -572,7 +572,7 @@ impl Worker {
     /// Activate the next per-drive waiting batch when the active slot is
     /// free. Paused batches deliberately keep the slot so FIFO order cannot
     /// be jumped while their in-flight files drain.
-    fn pump_upload_queue(&mut self) -> Result<()> {
+    async fn pump_upload_queue(&mut self) -> Result<()> {
         let channel_id = self
             .channel()
             .map(|p| p.id.bare_id_unchecked())
@@ -590,6 +590,11 @@ impl Worker {
         let Some(batch) = self.upload_queue.get(&batch_id).cloned() else {
             return Ok(());
         };
+        if batch.scan_done {
+            // A retry reactivates already-discovered failed files; it must
+            // not rescan and duplicate the files that succeeded.
+            return self.pump_batch_files(&batch_id).await;
+        }
         let token = CancellationToken::new();
         self.cancels
             .insert(Self::batch_scan_key(&batch_id), token.clone());
@@ -658,7 +663,7 @@ impl Worker {
         if self.upload_queue.finalize_if_ready(batch_id).is_some() {
             self.cancels.remove(&Self::batch_scan_key(batch_id));
             self.emit_batch_update(batch_id);
-            self.pump_upload_queue()?;
+            self.pump_upload_queue().await?;
         } else {
             self.emit_batch_update(batch_id);
         }
@@ -697,14 +702,14 @@ impl Worker {
             let _ = self.cancel(&upload_transfer_id(&key)).await;
         }
         self.emit_batch_update(id);
-        self.pump_upload_queue()?;
+        self.pump_upload_queue().await?;
         Ok(())
     }
 
-    pub(super) fn remove_upload_batch(&mut self, id: &str) -> Result<()> {
+    pub(super) async fn remove_upload_batch(&mut self, id: &str) -> Result<()> {
         let batch = self.upload_queue.remove_waiting(id)?;
         self.emit_batch_snapshot(&batch);
-        self.pump_upload_queue()?;
+        self.pump_upload_queue().await?;
         Ok(())
     }
 
@@ -713,7 +718,7 @@ impl Worker {
         self.batch_meter
             .insert(id.to_string(), (std::time::Instant::now(), 0));
         self.emit_batch_update(id);
-        self.pump_upload_queue()
+        self.pump_upload_queue().await
     }
 
     /// Confirming UploadItems creates a batch envelope; the scanner only
@@ -735,7 +740,7 @@ impl Worker {
         let id = batch.id.clone();
         self.upload_queue.enqueue(batch)?;
         self.emit_batch_update(&id);
-        self.pump_upload_queue()
+        self.pump_upload_queue().await
     }
 
     /// Background scanner for one batch: files stream into the queue the

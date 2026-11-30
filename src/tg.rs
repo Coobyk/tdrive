@@ -883,7 +883,7 @@ impl Worker {
             Command::PauseUploadBatch { id } => self.pause_upload_batch(&id),
             Command::ResumeUploadBatch { id } => self.resume_upload_batch(&id).await,
             Command::CancelUploadBatch { id } => self.cancel_upload_batch(&id).await,
-            Command::RemoveUploadBatch { id } => self.remove_upload_batch(&id),
+            Command::RemoveUploadBatch { id } => self.remove_upload_batch(&id).await,
             Command::RetryUploadBatch { id } => self.retry_upload_batch(&id).await,
             Command::UploadArchive {
                 items,
@@ -1189,6 +1189,13 @@ impl Worker {
                 path,
                 parent,
             } => {
+                if self
+                    .upload_queue
+                    .get(&batch_id)
+                    .is_none_or(|b| b.state.is_terminal())
+                {
+                    return Ok(());
+                }
                 let bytes_total = std::fs::metadata(&path)
                     .map(|m| m.len() as i64)
                     .unwrap_or(0);
