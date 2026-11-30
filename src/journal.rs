@@ -212,6 +212,11 @@ pub struct UploadJob {
     /// Owning upload batch for process-session aggregate/failure reporting.
     #[serde(default)]
     pub batch_id: String,
+    /// Source bytes are a transfer-owned temporary download (currently a
+    /// source-copy staging file) rather than a user-managed local file. They
+    /// are removed when the upload is definitely finished or discarded.
+    #[serde(default)]
+    pub transient_source: bool,
     /// TDX1 part receipts for multipart jobs. Empty for single-body files.
     pub parts: Vec<PartReceipt>,
     /// MTProto session for a single-body file.
@@ -442,6 +447,7 @@ mod tests {
             enc_header_b64: "header".into(),
             paused: true,
             batch_id: "batch".into(),
+            transient_source: false,
             parts: Vec::new(),
             single_session: Some(single),
             manifest_msg_id: None,
@@ -480,6 +486,7 @@ mod tests {
             enc_header_b64: String::new(),
             paused: false,
             batch_id: String::new(),
+            transient_source: false,
             parts: Vec::new(),
             single_session: None,
             manifest_msg_id: None,

@@ -509,6 +509,7 @@ impl Worker {
                 .find(|b| b.file(&key).is_some())
                 .map(|b| b.id.clone())
                 .unwrap_or_default(),
+            transient_source: false,
             parts,
             single_session: None,
             manifest_msg_id: None,
@@ -907,6 +908,9 @@ impl Worker {
                 job.stored_size,
                 TransferState::Done,
             );
+            if job.transient_source {
+                let _ = std::fs::remove_file(&job.source_path);
+            }
             return Ok(());
         }
 
@@ -1005,6 +1009,9 @@ impl Worker {
             job.encrypted,
         )
         .await;
+        if job.transient_source {
+            let _ = std::fs::remove_file(&job.source_path);
+        }
         Ok(())
     }
 
@@ -1048,6 +1055,9 @@ impl Worker {
                 job.stored_size,
                 TransferState::Done,
             );
+            if job.transient_source {
+                let _ = std::fs::remove_file(&job.source_path);
+            }
             return Ok(());
         }
 
@@ -1138,6 +1148,9 @@ impl Worker {
             job.encrypted,
         )
         .await;
+        if job.transient_source {
+            let _ = std::fs::remove_file(&job.source_path);
+        }
         Ok(())
     }
 
@@ -1229,6 +1242,9 @@ impl Worker {
         } else if job.encrypted {
             let _ = std::fs::remove_file(encrypted_staging_path(uuid));
         }
+        if job.transient_source {
+            let _ = std::fs::remove_file(&job.source_path);
+        }
         self.journal.uploads.retain(|j| j.upload_uuid != uuid);
         self.save_journal();
         Ok(())
@@ -1274,6 +1290,7 @@ mod tests {
             enc_header_b64: String::new(),
             paused: false,
             batch_id: String::new(),
+            transient_source: false,
             parts: vec![
                 PartReceipt {
                     index: 0,
@@ -1320,6 +1337,7 @@ mod tests {
             enc_header_b64: String::new(),
             paused: false,
             batch_id: String::new(),
+            transient_source: false,
             parts: Vec::new(),
             single_session: None,
             manifest_msg_id: None,
