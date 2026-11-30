@@ -131,19 +131,29 @@ public sealed partial class MainWindow
         SetThemeBrush("NavigationViewExpandedPaneBackground", surface0);
         SetThemeBrush("NavigationViewTopPaneBackground", surface0);
 
-        RootGrid.Resources["SystemAccentColor"] = accent;
-        RootGrid.Resources["SystemAccentColorLight1"] = accentHover;
-        RootGrid.Resources["SystemAccentColorLight2"] = accentHover;
-        RootGrid.Resources["SystemAccentColorLight3"] = accentStrong;
-        RootGrid.Resources["SystemAccentColorDark1"] = accentStrong;
-        RootGrid.Resources["SystemAccentColorDark2"] = accentStrong;
-        RootGrid.Resources["SystemAccentColorDark3"] = accentStrong;
-        RootGrid.Resources["SystemColorWindowColor"] = canvas;
-        RootGrid.Resources["SystemColorWindowTextColor"] = text;
+        SetThemeColor("SystemAccentColor", accent);
+        SetThemeColor("SystemAccentColorLight1", accentHover);
+        SetThemeColor("SystemAccentColorLight2", accentHover);
+        SetThemeColor("SystemAccentColorLight3", accentStrong);
+        SetThemeColor("SystemAccentColorDark1", accentStrong);
+        SetThemeColor("SystemAccentColorDark2", accentStrong);
+        SetThemeColor("SystemAccentColorDark3", accentStrong);
+        SetThemeColor("SystemColorWindowColor", canvas);
+        SetThemeColor("SystemColorWindowTextColor", text);
     }
 
-    private void SetThemeBrush(string key, Windows.UI.Color color) =>
-        RootGrid.Resources[key] = new SolidColorBrush(color);
+    private void SetThemeBrush(string key, Windows.UI.Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        RootGrid.Resources[key] = brush;
+        Application.Current.Resources[key] = brush;
+    }
+
+    private void SetThemeColor(string key, Windows.UI.Color color)
+    {
+        RootGrid.Resources[key] = color;
+        Application.Current.Resources[key] = color;
+    }
 
     private UIElement BuildThemePalettePicker()
     {
