@@ -188,6 +188,9 @@ impl Worker {
         self.actor_id = 0;
         *self.master_key.lock().unwrap() = None;
         self.namespace = Arc::new(Namespace::new());
+        self.backup_ledger = None;
+        self.backup_active.clear();
+        self.backup_scanning.clear();
     }
 
     /// Swap the journal for the slot the active dir now points at —

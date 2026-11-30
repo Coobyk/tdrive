@@ -37,7 +37,12 @@ fn asset(rel: &str, version: &str, size: i64) -> BackupAsset {
         version: version.into(),
         path: PathBuf::from(format!("/photos/{rel}")),
         name: rel.rsplit('/').next().unwrap().into(),
-        media_type: if rel.ends_with(".mov") { "video" } else { "photo" }.into(),
+        media_type: if rel.ends_with(".mov") {
+            "video"
+        } else {
+            "photo"
+        }
+        .into(),
         resource_id: String::new(),
         modified_at: 10,
         captured_at: 0,
@@ -157,7 +162,10 @@ fn backoff_is_exponential_and_pauses_after_default_attempts() {
             assert_eq!(status, BackupJobStatus::Paused);
         }
     }
-    assert_eq!(ledger.job(&job.key).unwrap().status, BackupJobStatus::Paused);
+    assert_eq!(
+        ledger.job(&job.key).unwrap().status,
+        BackupJobStatus::Paused
+    );
     assert!(ledger.claim_next(now + 999_999).unwrap().is_none());
 }
 
@@ -187,7 +195,10 @@ fn recovery_holds_interrupted_uploading_rows() {
     drop(ledger);
     let mut ledger = BackupLedger::open(&path, scope()).unwrap();
     assert_eq!(ledger.recover_interrupted(3).unwrap(), 1);
-    assert_eq!(ledger.job(&job.key).unwrap().status, BackupJobStatus::Paused);
+    assert_eq!(
+        ledger.job(&job.key).unwrap().status,
+        BackupJobStatus::Paused
+    );
 }
 
 #[test]
@@ -258,9 +269,15 @@ fn discovery_requeues_missing_assets_on_next_scan() {
     ledger
         .reconcile_receipts(|_| ReceiptPresence::Gone, 10, 4)
         .unwrap();
-    assert_eq!(ledger.job(&job.key).unwrap().status, BackupJobStatus::Missing);
+    assert_eq!(
+        ledger.job(&job.key).unwrap().status,
+        BackupJobStatus::Missing
+    );
     ledger.enqueue_assets("src", &[a], 5).unwrap();
-    assert_eq!(ledger.job(&job.key).unwrap().status, BackupJobStatus::Pending);
+    assert_eq!(
+        ledger.job(&job.key).unwrap().status,
+        BackupJobStatus::Pending
+    );
 }
 
 #[test]
@@ -303,9 +320,11 @@ fn scan_checkpoint_round_trip_and_stale_rejection() {
     ledger
         .commit_scan_checkpoint("src", "", "cursor-1", false)
         .unwrap();
-    assert!(ledger
-        .commit_scan_checkpoint("src", "", "cursor-2", false)
-        .is_err());
+    assert!(
+        ledger
+            .commit_scan_checkpoint("src", "", "cursor-2", false)
+            .is_err()
+    );
     ledger
         .commit_scan_checkpoint("src", "cursor-1", "", true)
         .unwrap();

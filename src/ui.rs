@@ -265,6 +265,8 @@ pub struct Root {
     /// refreshed every frame by a canvas in prepaint.
     file_origin: std::rc::Rc<std::cell::RefCell<Point<Pixels>>>,
     transfers: BTreeMap<String, TransferUpdate>,
+    /// Latest durable photo backup queue snapshot for the open drive.
+    backup_status: Option<crate::tg::BackupStatusReport>,
     modal: Option<Modal>,
     signed_in_as: String,
     /// Account registry mirrored from the worker's Accounts event.
@@ -373,6 +375,7 @@ impl Root {
             pending_ops: std::collections::HashMap::new(),
             file_origin: std::rc::Rc::new(std::cell::RefCell::new(point(px(0.), px(0.)))),
             transfers: BTreeMap::new(),
+            backup_status: None,
             modal: None,
             signed_in_as: String::new(),
             accounts: Vec::new(),
@@ -738,6 +741,20 @@ impl Root {
                 self.accounts = accounts;
                 self.active_account = active;
             }
+            Event::BackupStatus(report) => {
+                self.status = if let Some(reason) = &report.blocked_reason {
+                    format!("photo backup blocked: {reason}")
+                } else if report.manual_paused {
+                    format!("photo backup paused — {} pending, {} backed up", report.pending, report.complete)
+                } else if report.pending > 0 || report.uploading > 0 {
+                    format!("photo backup: {} pending, {} uploading, {} backed up", report.pending, report.uploading, report.complete)
+                } else if report.error + report.paused + report.missing > 0 {
+                    format!("photo backup needs attention — {} error, {} paused, {} missing", report.error, report.paused, report.missing)
+                } else {
+                    format!("photo backup up to date — {} backed up", report.complete)
+                };
+                self.backup_status = Some(report);
+            }
         }
         cx.notify();
     }
@@ -788,6 +805,7 @@ impl Root {
             upload_limit: crate::config::default_upload_limit(),
             grid_view: false,
             auto_check_updates: true,
+            backup_device_name: String::new(),
         };
         if let Err(e) = cfg.save() {
             self.status = format!("cannot save config: {e}");

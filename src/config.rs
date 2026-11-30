@@ -23,6 +23,10 @@ pub struct AppConfig {
     /// Automatically check GitHub Releases for newer versions on startup.
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    /// Installation-specific photo-backup device name, including its stable
+    /// random suffix. Empty in older configs until first use.
+    #[serde(default)]
+    pub backup_device_name: String,
 }
 
 fn default_auto_check_updates() -> bool {
@@ -404,6 +408,72 @@ pub fn snapshot_has_entries(channel_id: i64) -> bool {
 /// Resumable-transfer journal file.
 pub fn journal_path() -> Result<PathBuf> {
     Ok(active_dir()?.join("journal.json"))
+}
+
+/// Account+drive-scoped photo backup ledger (newline-delimited JSON).
+pub fn photo_backup_path(channel_id: i64) -> Result<PathBuf> {
+    Ok(active_dir()?.join(format!("photo-backup-{channel_id}.jsonl")))
+}
+
+/// Currently active account slot id — the account half of backup scope.
+pub fn active_account_id() -> Result<String> {
+    Accounts::load()?
+        .active
+        .context("no active account")
+}
+
+fn backup_device_fallback_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("backup_device.json"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupDeviceConfig {
+    name: String,
+}
+
+fn generate_backup_device_name() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Device".to_string());
+    let host = crate::backup_ledger::sanitize_folder_component(&host);
+    let suffix: u32 = rand::random();
+    format!("{host}-{suffix:08x}")
+}
+
+/// Stable installation-specific device identity used in the cloud layout
+/// (`Photo backup / <device> / <source>`). Existing app configs are upgraded
+/// in place; before an app config exists the same value is kept in a tiny
+/// installation config file so the suffix never changes between first runs.
+pub fn backup_device_name() -> Result<String> {
+    if let Some(mut cfg) = AppConfig::load()? {
+        if !cfg.backup_device_name.trim().is_empty() {
+            return Ok(cfg.backup_device_name);
+        }
+        let fallback = std::fs::read_to_string(backup_device_fallback_path()?)
+            .ok()
+            .and_then(|s| serde_json::from_str::<BackupDeviceConfig>(&s).ok())
+            .map(|d| d.name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(generate_backup_device_name);
+        cfg.backup_device_name = fallback.clone();
+        cfg.save()?;
+        return Ok(fallback);
+    }
+    let path = backup_device_fallback_path()?;
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(device) = serde_json::from_str::<BackupDeviceConfig>(&raw) {
+            if !device.name.trim().is_empty() {
+                return Ok(device.name);
+            }
+        }
+    }
+    let device = BackupDeviceConfig {
+        name: generate_backup_device_name(),
+    };
+    atomic_json_write(&path, &device)?;
+    Ok(device.name)
 }
 
 /// Whole-file ciphertext staging — account dir, never tmpfs (a 40 GiB

@@ -345,6 +345,28 @@ pub enum CommandDto {
     BackupPhotos {
         paths: Vec<String>,
     },
+    BackupAddSource {
+        path: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    BackupRemoveSource {
+        source_id: String,
+    },
+    BackupConfigure {
+        enabled: bool,
+        photos: bool,
+        videos: bool,
+        #[serde(default)]
+        destination_parent: String,
+    },
+    BackupPause,
+    BackupResume,
+    BackupRetry {
+        #[serde(default)]
+        key: Option<String>,
+    },
+    BackupStatus,
     WatchBackup {
         dir: String,
     },
@@ -372,7 +394,10 @@ impl From<CommandDto> for Command {
             CommandDto::SubmitPassword { password } => Command::SubmitPassword { password },
             CommandDto::ListChannels => Command::ListChannels,
             CommandDto::CreateChannel { title } => Command::CreateChannel { title },
-            CommandDto::CreateSharedChannel { title } => Command::CreateSharedChannel { title },
+            CommandDto::CreateSharedChannel { title } => Command::CreateSharedChannel {
+                title,
+                require_approval: false,
+            },
             CommandDto::EmptyTrash => Command::EmptyTrash,
             CommandDto::OptimizeDrive => Command::OptimizeDrive,
             CommandDto::OptimizeApply => Command::OptimizeApply,
@@ -443,6 +468,26 @@ impl From<CommandDto> for Command {
             CommandDto::BackupPhotos { paths } => Command::BackupPhotos {
                 paths: paths.into_iter().map(PathBuf::from).collect(),
             },
+            CommandDto::BackupAddSource { path, name } => Command::BackupAddSource {
+                path: PathBuf::from(path),
+                name,
+            },
+            CommandDto::BackupRemoveSource { source_id } => Command::BackupRemoveSource { source_id },
+            CommandDto::BackupConfigure {
+                enabled,
+                photos,
+                videos,
+                destination_parent,
+            } => Command::BackupConfigure {
+                enabled,
+                photos,
+                videos,
+                destination_parent,
+            },
+            CommandDto::BackupPause => Command::BackupPause,
+            CommandDto::BackupResume => Command::BackupResume,
+            CommandDto::BackupRetry { key } => Command::BackupRetry { key },
+            CommandDto::BackupStatus => Command::BackupStatus,
             CommandDto::WatchBackup { dir } => Command::WatchBackup {
                 dir: PathBuf::from(dir),
             },
@@ -455,6 +500,107 @@ impl From<CommandDto> for Command {
             CommandDto::SwitchAccount { id } => Command::SwitchAccount { id },
             CommandDto::AddAccount => Command::AddAccount,
             CommandDto::RemoveAccount { id } => Command::RemoveAccount { id },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupSourceDto {
+    pub id: String,
+    pub kind: String,
+    pub root: String,
+    pub name: String,
+    pub enabled: bool,
+    pub scan_complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupJobDto {
+    pub key: String,
+    pub source_id: String,
+    pub asset_id: String,
+    pub path: String,
+    pub name: String,
+    pub media_type: String,
+    pub rel_dir: String,
+    pub size: i64,
+    pub status: &'static str,
+    pub attempts: u32,
+    pub next_attempt_at: i64,
+    pub last_error: String,
+    pub remote_message_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupStatusDto {
+    pub drive_id: i64,
+    pub enabled: bool,
+    pub photos: bool,
+    pub videos: bool,
+    pub manual_paused: bool,
+    pub pending: i64,
+    pub uploading: i64,
+    pub complete: i64,
+    pub error: i64,
+    pub paused: i64,
+    pub missing: i64,
+    pub last_error: String,
+    pub blocked_reason: Option<String>,
+    pub device_name: String,
+    pub destination_parent_id: String,
+    pub sources: Vec<BackupSourceDto>,
+    pub jobs: Vec<BackupJobDto>,
+}
+
+impl From<tg::BackupStatusReport> for BackupStatusDto {
+    fn from(r: tg::BackupStatusReport) -> Self {
+        Self {
+            drive_id: r.drive_id,
+            enabled: r.enabled,
+            photos: r.photos,
+            videos: r.videos,
+            manual_paused: r.manual_paused,
+            pending: r.pending,
+            uploading: r.uploading,
+            complete: r.complete,
+            error: r.error,
+            paused: r.paused,
+            missing: r.missing,
+            last_error: r.last_error,
+            blocked_reason: r.blocked_reason,
+            device_name: r.device_name,
+            destination_parent_id: r.destination_parent_id,
+            sources: r
+                .sources
+                .into_iter()
+                .map(|s| BackupSourceDto {
+                    id: s.id,
+                    kind: s.kind,
+                    root: s.root.to_string_lossy().into_owned(),
+                    name: s.name,
+                    enabled: s.enabled,
+                    scan_complete: s.scan_complete,
+                })
+                .collect(),
+            jobs: r
+                .jobs
+                .into_iter()
+                .map(|j| BackupJobDto {
+                    key: j.key,
+                    source_id: j.source_id,
+                    asset_id: j.asset_id,
+                    path: j.path.to_string_lossy().into_owned(),
+                    name: j.name,
+                    media_type: j.media_type,
+                    rel_dir: j.rel_dir,
+                    size: j.size,
+                    status: j.status.as_str(),
+                    attempts: j.attempts,
+                    next_attempt_at: j.next_attempt_at,
+                    last_error: j.last_error,
+                    remote_message_id: j.remote_message_id,
+                })
+                .collect(),
         }
     }
 }
@@ -505,6 +651,9 @@ pub enum EventDto {
     InviteLink {
         link: String,
     },
+    JoinRequested {
+        hash: String,
+    },
     ThumbnailReady {
         file_id: String,
         path: String,
@@ -541,6 +690,9 @@ pub enum EventDto {
     Accounts {
         accounts: Vec<AccountDto>,
         active: Option<String>,
+    },
+    BackupStatus {
+        report: BackupStatusDto,
     },
     SignedOut,
 }
@@ -606,6 +758,7 @@ impl From<Event> for EventDto {
                 hint,
             },
             Event::InviteLink { link } => Self::InviteLink { link },
+            Event::JoinRequested { hash } => Self::JoinRequested { hash },
             Event::ThumbnailReady { file_id, path } => Self::ThumbnailReady {
                 file_id,
                 path: path.to_string_lossy().into_owned(),
@@ -634,6 +787,9 @@ impl From<Event> for EventDto {
                     })
                     .collect(),
                 active,
+            },
+            Event::BackupStatus(report) => Self::BackupStatus {
+                report: report.into(),
             },
             Event::SignedOut => Self::SignedOut,
         }
@@ -802,6 +958,13 @@ mod tests {
             r#"{"cmd":"UploadItems","items":["C:\\a.txt"],"parent":"","wrap":null}"#,
             r#"{"cmd":"EnableEncryption","password":"pw","hint":"h"}"#,
             r#"{"cmd":"ListAccounts"}"#,
+            r#"{"cmd":"BackupAddSource","path":"C:\\Photos","name":"Camera roll"}"#,
+            r#"{"cmd":"BackupRemoveSource","source_id":"folder-abc"}"#,
+            r#"{"cmd":"BackupConfigure","enabled":true,"photos":true,"videos":false,"destination_parent":""}"#,
+            r#"{"cmd":"BackupPause"}"#,
+            r#"{"cmd":"BackupResume"}"#,
+            r#"{"cmd":"BackupRetry","key":null}"#,
+            r#"{"cmd":"BackupStatus"}"#,
         ];
         for raw in cases {
             let dto: CommandDto = serde_json::from_str(raw).expect(raw);
@@ -825,6 +988,54 @@ mod tests {
         assert_eq!(v["info"]["kind"], "broadcast");
         assert_eq!(v["info"]["is_personal"], true);
         assert_eq!(v["pending_uploads"], 2);
+    }
+
+    #[test]
+    fn backup_status_event_dto_exposes_jobs_and_sources() {
+        let ev = EventDto::from(Event::BackupStatus(tg::BackupStatusReport {
+            drive_id: 7,
+            enabled: true,
+            photos: true,
+            videos: true,
+            manual_paused: false,
+            pending: 1,
+            uploading: 0,
+            complete: 2,
+            error: 0,
+            paused: 0,
+            missing: 0,
+            last_error: String::new(),
+            blocked_reason: None,
+            device_name: "Desktop-1234abcd".into(),
+            destination_parent_id: String::new(),
+            sources: vec![tg::BackupSourceInfo {
+                id: "folder-a".into(),
+                kind: "folder".into(),
+                root: PathBuf::from("C:\\Photos"),
+                name: "Photos".into(),
+                enabled: true,
+                scan_complete: true,
+            }],
+            jobs: vec![tg::BackupJobInfo {
+                key: "job-key".into(),
+                source_id: "folder-a".into(),
+                asset_id: "one.jpg".into(),
+                path: PathBuf::from("C:\\Photos\\one.jpg"),
+                name: "one.jpg".into(),
+                media_type: "photo".into(),
+                rel_dir: String::new(),
+                size: 12,
+                status: tdrive::backup_ledger::BackupJobStatus::Pending,
+                attempts: 0,
+                next_attempt_at: 0,
+                last_error: String::new(),
+                remote_message_id: 0,
+            }],
+        }));
+        let v: serde_json::Value = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["event"], "BackupStatus");
+        assert_eq!(v["report"]["sources"][0]["root"], "C:\\Photos");
+        assert_eq!(v["report"]["jobs"][0]["status"], "pending");
     }
 
     #[test]

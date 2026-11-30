@@ -198,25 +198,12 @@ pub struct ReceiptSweep {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum LedgerEvent {
-    Header {
-        version: u32,
-        scope: BackupScope,
-    },
-    Settings {
-        settings: BackupSettings,
-    },
-    Source {
-        source: BackupSource,
-    },
-    SourceRemoved {
-        source_id: String,
-    },
-    Job {
-        job: BackupJob,
-    },
-    JobRemoved {
-        key: String,
-    },
+    Header { version: u32, scope: BackupScope },
+    Settings { settings: BackupSettings },
+    Source { source: BackupSource },
+    SourceRemoved { source_id: String },
+    Job { job: BackupJob },
+    JobRemoved { key: String },
 }
 
 /// Durable ledger for one account+drive. The path normally lives in the
@@ -275,10 +262,14 @@ impl BackupLedger {
                         "backup ledger {} is corrupt at line {}: {e}",
                         path.display(),
                         idx + 1
-                    ))
+                    ));
                 }
             };
-            if let LedgerEvent::Header { version, scope: stored } = &event {
+            if let LedgerEvent::Header {
+                version,
+                scope: stored,
+            } = &event
+            {
                 if *version != LEDGER_FORMAT_VERSION {
                     bail!("unsupported backup ledger version {version}");
                 }
@@ -618,7 +609,8 @@ impl BackupLedger {
         };
         let shift = (job.attempts.saturating_sub(1)).min(10);
         let multiplier = 1i64.checked_shl(shift).unwrap_or(1024);
-        job.next_attempt_at = now.saturating_add(base_backoff_secs.max(1).saturating_mul(multiplier));
+        job.next_attempt_at =
+            now.saturating_add(base_backoff_secs.max(1).saturating_mul(multiplier));
         job.last_error = error.to_string();
         job.updated_at = now;
         let status = job.status;
@@ -749,7 +741,9 @@ impl BackupLedger {
                 }
             }
             for job in self.jobs.values() {
-                if gone_ids.contains(&job.remote_message_id) && job.status == BackupJobStatus::Complete {
+                if gone_ids.contains(&job.remote_message_id)
+                    && job.status == BackupJobStatus::Complete
+                {
                     let mut j = job.clone();
                     j.status = BackupJobStatus::Missing;
                     j.last_error = RECEIPT_MISSING_REASON.to_string();
@@ -792,7 +786,10 @@ impl BackupLedger {
             .values()
             .filter(|j| {
                 j.remote_message_id > after
-                    && matches!(j.status, BackupJobStatus::Complete | BackupJobStatus::Missing)
+                    && matches!(
+                        j.status,
+                        BackupJobStatus::Complete | BackupJobStatus::Missing
+                    )
             })
             .map(|j| j.remote_message_id)
             .collect();
@@ -908,8 +905,18 @@ impl BackupLedger {
         events.push(LedgerEvent::Settings {
             settings: self.settings.clone(),
         });
-        events.extend(self.sources.values().cloned().map(|source| LedgerEvent::Source { source }));
-        events.extend(self.jobs.values().cloned().map(|job| LedgerEvent::Job { job }));
+        events.extend(
+            self.sources
+                .values()
+                .cloned()
+                .map(|source| LedgerEvent::Source { source }),
+        );
+        events.extend(
+            self.jobs
+                .values()
+                .cloned()
+                .map(|job| LedgerEvent::Job { job }),
+        );
         let mut raw = String::new();
         for event in events {
             raw.push_str(&serde_json::to_string(&event)?);
@@ -964,9 +971,10 @@ pub fn media_kind_for_name(name: &str) -> Option<&'static str> {
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "heic" | "heif" | "webp" | "gif" | "tif" | "tiff"
-        | "bmp" | "avif" | "dng" | "raw" | "arw" | "cr2" | "cr3" | "nef" | "orf"
-        | "raf" | "rw2" => Some("photo"),
+        "jpg" | "jpeg" | "png" | "heic" | "heif" | "webp" | "gif" | "tif" | "tiff" | "bmp"
+        | "avif" | "dng" | "raw" | "arw" | "cr2" | "cr3" | "nef" | "orf" | "raf" | "rw2" => {
+            Some("photo")
+        }
         "mp4" | "mov" | "m4v" | "avi" | "mkv" | "webm" | "3gp" | "ts" => Some("video"),
         _ => None,
     }

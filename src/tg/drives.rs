@@ -288,6 +288,7 @@ impl Worker {
         // can sit behind a flood-wait for minutes, and an empty pane
         // for that long reads as broken.
         self.push_namespace();
+        self.load_backup_ledger(id);
         let pending = self.journal.resumable_uploads(id).len();
         self.emit(Event::ChannelOpened {
             info: ChannelInfo {
@@ -300,6 +301,11 @@ impl Worker {
         });
         self.sync().await?;
         self.emit_vault_state();
+        self.emit_backup_status();
+        // Durable backup work must survive restarts as work, not merely as
+        // bytes on disk: resume discovery/receipt reconciliation immediately
+        // instead of waiting for the next one-minute tick.
+        self.backup_tick().await?;
 
         // Resume interrupted downloads for this drive.
         let pending_downloads: Vec<DownloadJob> = self

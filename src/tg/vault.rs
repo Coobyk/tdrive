@@ -39,7 +39,8 @@ impl Worker {
         .await??;
         *self.master_key.lock().unwrap() = Some(key);
         self.emit_vault_state();
-        Ok(())
+        self.emit_backup_status();
+        self.pump_backup_queue().await
     }
 
     pub(super) async fn enable_encryption(&mut self, password: &str, hint: &str) -> Result<()> {
@@ -58,6 +59,7 @@ impl Worker {
         self.send_and_project(&op).await?;
         *self.master_key.lock().unwrap() = Some(master);
         self.emit_vault_state();
-        Ok(())
+        self.emit_backup_status();
+        self.pump_backup_queue().await
     }
 }

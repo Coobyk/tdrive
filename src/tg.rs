@@ -1,6 +1,7 @@
 //! Telegram worker — owns the grammers client on a dedicated tokio runtime
 //! thread and translates UI commands into MTProto calls.
 
+use crate::backup_ledger::{BackupAsset, BackupJob, BackupJobStatus, BackupLedger};
 use crate::config;
 use crate::crypto::{self, VaultConfig};
 use crate::dav;
@@ -98,6 +99,68 @@ pub struct JoinRequestInfo {
     pub username: String,
     pub requested_at: i64,
     pub about: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupSourceInfo {
+    pub id: String,
+    pub kind: String,
+    pub root: PathBuf,
+    pub name: String,
+    pub enabled: bool,
+    pub scan_complete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupJobInfo {
+    pub key: String,
+    pub source_id: String,
+    pub asset_id: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub media_type: String,
+    pub rel_dir: String,
+    pub size: i64,
+    pub status: BackupJobStatus,
+    pub attempts: u32,
+    pub next_attempt_at: i64,
+    pub last_error: String,
+    pub remote_message_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupStatusReport {
+    pub drive_id: i64,
+    pub enabled: bool,
+    pub photos: bool,
+    pub videos: bool,
+    pub manual_paused: bool,
+    pub pending: i64,
+    pub uploading: i64,
+    pub complete: i64,
+    pub error: i64,
+    pub paused: i64,
+    pub missing: i64,
+    pub last_error: String,
+    pub blocked_reason: Option<String>,
+    pub device_name: String,
+    pub destination_parent_id: String,
+    pub sources: Vec<BackupSourceInfo>,
+    /// Bounded actionable-job preview (active/error/held/missing rows, newest
+    /// first). Counts above are always exact; complete receipts and ordinary
+    /// pending discoveries are not copied into every status event.
+    pub jobs: Vec<BackupJobInfo>,
+}
+
+/// Internal result classification reported by a backup upload task. Only a
+/// positive remote message id is a receipt; the uncertain state is what keeps
+/// automatic retry from blindly duplicating a Telegram object send.
+#[derive(Debug)]
+pub enum BackupUploadOutcome {
+    Complete { message_id: i64 },
+    NotStarted,
+    Failed { error: String },
+    Uncertain { error: String },
 }
 
 #[derive(Debug)]
@@ -272,6 +335,30 @@ pub enum Command {
     BackupPhotos {
         paths: Vec<PathBuf>,
     },
+    /// Add or update a recursive photo/video backup source.
+    BackupAddSource {
+        path: PathBuf,
+        name: Option<String>,
+    },
+    BackupRemoveSource {
+        source_id: String,
+    },
+    BackupConfigure {
+        enabled: bool,
+        photos: bool,
+        videos: bool,
+        destination_parent: String,
+    },
+    /// Persisted queue-level pause/resume. Pause also cancels active backup
+    /// transfers; resume is the only action that clears the durable choice.
+    BackupPause,
+    BackupResume,
+    /// Explicitly retry every error/paused/missing job, or one job when `key`
+    /// is supplied. Retry resets attempt counters.
+    BackupRetry {
+        key: Option<String>,
+    },
+    BackupStatus,
     Mount {
         dir: PathBuf,
     },
@@ -335,6 +422,33 @@ pub enum Command {
         id: String,
         label: String,
         err: String,
+    },
+    /// Backup tasks report their classified outcome explicitly; the generic
+    /// transfer-failure path cannot tell pre-send cancellation from an
+    /// uncertain Telegram object send.
+    BackupJobOutcome {
+        drive_id: i64,
+        key: String,
+        outcome: BackupUploadOutcome,
+    },
+    /// One bounded discovery page emitted by a background source scan. The
+    /// scanner supplies the cursor it expects so stale scans cannot overwrite
+    /// a reset/re-added source out of order.
+    BackupScanPage {
+        drive_id: i64,
+        source_id: String,
+        scan_id: u64,
+        expected_cursor: String,
+        assets: Vec<BackupAsset>,
+        /// Held until the worker commits the page; two permits total provide
+        /// filesystem-to-queue backpressure for very large libraries.
+        scan_permit: tokio::sync::OwnedSemaphorePermit,
+    },
+    BackupScanFinished {
+        drive_id: i64,
+        source_id: String,
+        scan_id: u64,
+        error: Option<String>,
     },
 }
 
@@ -432,6 +546,8 @@ pub enum Event {
         accounts: Vec<config::AccountMeta>,
         active: Option<String>,
     },
+    /// Durable photo/video backup queue state for the currently open drive.
+    BackupStatus(BackupStatusReport),
     SignedOut,
 }
 
@@ -570,6 +686,9 @@ pub fn spawn() -> Handle {
                 journal_path: config::journal_path()
                     .unwrap_or_else(|_| std::env::temp_dir().join("tdrive-journal.json")),
                 journal: Journal::default(),
+                backup_ledger: None,
+                backup_active: std::collections::HashSet::new(),
+                backup_scanning: std::collections::HashMap::new(),
                 rx: cmd_rx,
                 tx: ev_tx,
             };
@@ -679,6 +798,15 @@ struct Worker {
     last_live_sync: std::time::Instant,
     journal: Journal,
     journal_path: PathBuf,
+    /// Current drive's durable backup ledger; loaded on OpenChannel and
+    /// dropped on account/session teardown.
+    backup_ledger: Option<BackupLedger>,
+    /// Job keys with an in-flight `backup:<key>` transfer task.
+    backup_active: std::collections::HashSet<String>,
+    /// Source ids with a background discovery scan emitting page commands,
+    /// keyed to a generation so scans orphaned by account/drive switches
+    /// cannot commit into their replacement.
+    backup_scanning: std::collections::HashMap<String, u64>,
     rx: mpsc::UnboundedReceiver<Command>,
     tx: async_channel::Sender<Event>,
     cmd_tx: mpsc::UnboundedSender<Command>,
@@ -784,6 +912,7 @@ impl Worker {
             Command::Lock => {
                 *self.master_key.lock().unwrap() = None;
                 self.emit_vault_state();
+                self.emit_backup_status();
                 Ok(())
             }
             Command::EnableEncryption { password, hint } => {
@@ -845,16 +974,27 @@ impl Worker {
             Command::Pause { id } => self.pause(&id).await,
             Command::Resume { id } => self.resume(&id).await,
             Command::BackupPhotos { paths } => self.backup_photos(paths).await,
-            Command::WatchBackup { dir } => {
-                self.journal.backup_dir = Some(dir.clone());
-                self.save_journal();
-                self.backup_photos(
-                    std::fs::read_dir(dir)
-                        .map(|rd| rd.flatten().map(|e| e.path()).collect())
-                        .unwrap_or_default(),
-                )
-                .await
+            Command::BackupAddSource { path, name } => self.backup_add_source(path, name).await,
+            Command::BackupRemoveSource { source_id } => {
+                self.backup_remove_source(&source_id).await
             }
+            Command::BackupConfigure {
+                enabled,
+                photos,
+                videos,
+                destination_parent,
+            } => {
+                self.backup_configure(enabled, photos, videos, destination_parent)
+                    .await
+            }
+            Command::BackupPause => self.backup_pause().await,
+            Command::BackupResume => self.backup_resume().await,
+            Command::BackupRetry { key } => self.backup_retry(key).await,
+            Command::BackupStatus => {
+                self.emit_backup_status();
+                Ok(())
+            }
+            Command::WatchBackup { dir } => self.backup_add_source(dir, None).await,
             Command::BackupTick => {
                 self.backup_tick().await?;
                 self.sync_tick().await
@@ -963,6 +1103,29 @@ impl Worker {
             }
             Command::TransferFailed { id, label, err } => {
                 self.cancels.remove(&id);
+                if let Some(key) = id.strip_prefix("backup:") {
+                    // Backup tasks normally report a classified outcome first.
+                    // This fallback covers a panic or unexpected early unwind:
+                    // the row must never remain permanently "uploading".
+                    if self.backup_active.remove(key) {
+                        if let Some(ledger) = self.backup_ledger.as_mut() {
+                            if ledger
+                                .job(key)
+                                .map(|j| j.status == BackupJobStatus::Uploading)
+                                .unwrap_or(false)
+                            {
+                                let _ = ledger.hold_uncertain_job(
+                                    key,
+                                    "upload interrupted; remote outcome unknown",
+                                    ops::unix_now(),
+                                );
+                            }
+                        }
+                        self.emit_backup_status();
+                        self.pump_backup_queue().await?;
+                    }
+                    return Ok(());
+                }
                 // A pause also unwinds as an error — don't overwrite the
                 // Paused state the pause() handler already set.
                 let suspended =
@@ -985,6 +1148,28 @@ impl Worker {
                 }
                 Ok(())
             }
+            Command::BackupJobOutcome {
+                drive_id,
+                key,
+                outcome,
+            } => self.backup_job_outcome(drive_id, key, outcome).await,
+            Command::BackupScanPage {
+                drive_id,
+                source_id,
+                scan_id,
+                expected_cursor,
+                assets,
+                scan_permit,
+            } => {
+                self.backup_scan_page(drive_id, source_id, scan_id, expected_cursor, assets, scan_permit)
+                    .await
+            }
+            Command::BackupScanFinished {
+                drive_id,
+                source_id,
+                scan_id,
+                error,
+            } => self.backup_scan_finished(drive_id, source_id, scan_id, error).await,
         }
     }
 
@@ -1030,12 +1215,14 @@ impl Worker {
         let id = id.to_string();
         let label = label.to_string();
         tokio::spawn(async move {
-            if let Err(e) = fut.await {
-                let _ = cmd.send(Command::TransferFailed {
-                    id,
-                    label,
-                    err: format!("{e:#}"),
-                });
+            let outcome = tokio::spawn(fut).await;
+            let err = match outcome {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(join) => Some(format!("transfer task failed to complete: {join}")),
+            };
+            if let Some(err) = err {
+                let _ = cmd.send(Command::TransferFailed { id, label, err });
             }
         });
     }
