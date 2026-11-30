@@ -680,6 +680,44 @@
                         </ScrollViewer>
                     </Grid>
 
+                    <Grid x:Name="MarkdownViewerPanel" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Padding="4" Margin="12,10,12,0" CornerRadius="7" Background="#33FFFFFF" HorizontalAlignment="Right">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <Button x:Name="MarkdownRenderedBtn" Content="Rendered" Padding="10,4" Click="MarkdownRendered_Click" />
+                                <Button x:Name="MarkdownRawBtn" Content="Raw" Padding="10,4" Click="MarkdownRaw_Click" />
+                            </StackPanel>
+                        </Border>
+                        <ScrollViewer
+                            x:Name="MarkdownRenderedScroll"
+                            Grid.Row="1"
+                            HorizontalScrollMode="Disabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Auto">
+                            <RichTextBlock x:Name="MarkdownRenderedView" Margin="22,14,22,22" TextWrapping="Wrap" />
+                        </ScrollViewer>
+                        <ScrollViewer
+                            x:Name="MarkdownRawScroll"
+                            Grid.Row="1"
+                            Visibility="Collapsed"
+                            HorizontalScrollMode="Enabled"
+                            VerticalScrollMode="Enabled"
+                            HorizontalScrollBarVisibility="Auto"
+                            VerticalScrollBarVisibility="Auto">
+                            <TextBlock
+                                x:Name="MarkdownRawText"
+                                Margin="18"
+                                FontFamily="Cascadia Mono"
+                                FontSize="13"
+                                IsTextSelectionEnabled="True"
+                                TextWrapping="NoWrap" />
+                        </ScrollViewer>
+                    </Grid>
+
                     <StackPanel x:Name="ViewerMessagePanel" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
                         <ProgressRing x:Name="ViewerLoadingRing" IsActive="True" Width="38" Height="38" HorizontalAlignment="Center" />
                         <FontIcon x:Name="ViewerMessageIcon" Glyph="&#xE8A5;" FontSize="44" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" Visibility="Collapsed" />

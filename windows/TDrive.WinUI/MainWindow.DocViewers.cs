@@ -134,12 +134,14 @@ public sealed partial class MainWindow
     {
         PdfViewerPanel.Visibility = Visibility.Collapsed;
         TextViewerPanel.Visibility = Visibility.Collapsed;
+        MarkdownViewerPanel.Visibility = Visibility.Collapsed;
     }
 
     private void ResetViewerContentForOpen()
     {
         ResetPdfViewer();
         ResetTextViewer();
+        ResetMarkdownViewer();
         HideStreamedViewerPanels();
         ViewerImage.Source = null;
         ViewerImage.Visibility = Visibility.Collapsed;
@@ -242,6 +244,8 @@ public sealed partial class MainWindow
                 _ = LoadTextViewerAsync(file, streamUrl, _viewerLoadGeneration);
                 break;
             case ViewerKind.Markdown:
+                _ = LoadMarkdownViewerAsync(file, streamUrl, _viewerLoadGeneration);
+                break;
             case ViewerKind.Audio:
                 ShowViewerMessage("This viewer is still being initialized. Try opening the file again.", loading: false);
                 break;
