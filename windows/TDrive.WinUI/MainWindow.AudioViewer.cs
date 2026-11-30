@@ -29,6 +29,7 @@ public sealed partial class MainWindow
     {
         try
         {
+            AudioPlayerElement.MediaPlayer.Pause();
             AudioPlayerElement.Source = null;
         }
         catch { }

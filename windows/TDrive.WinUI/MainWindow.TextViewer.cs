@@ -15,6 +15,7 @@ public sealed partial class MainWindow
             if (!ViewerLoadCurrent(generation, file.Id)) return;
 
             TextViewerText.Text = DecodeViewerText(bytes);
+            TextViewerScroll.ChangeView(0, 0, null, true);
             HideStreamedViewerPanels();
             TextViewerPanel.Visibility = Visibility.Visible;
             ViewerMessagePanel.Visibility = Visibility.Collapsed;

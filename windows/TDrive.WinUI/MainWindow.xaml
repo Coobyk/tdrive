@@ -665,6 +665,7 @@
 
                     <Grid x:Name="TextViewerPanel" Visibility="Collapsed">
                         <ScrollViewer
+                            x:Name="TextViewerScroll"
                             HorizontalScrollMode="Enabled"
                             VerticalScrollMode="Enabled"
                             HorizontalScrollBarVisibility="Auto"
@@ -746,8 +747,8 @@
                                         AreTransportControlsEnabled="True"
                                         HorizontalAlignment="Stretch" />
                                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                                        <Button Content="‹ Previous" Click="AudioPrev_Click" />
-                                        <Button Content="Next ›" Click="AudioNext_Click" />
+                                        <Button x:Name="AudioPrevBtn" Content="‹ Previous" Click="AudioPrev_Click" />
+                                        <Button x:Name="AudioNextBtn" Content="Next ›" Click="AudioNext_Click" />
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>

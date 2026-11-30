@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -20,6 +21,7 @@ public sealed partial class MainWindow
     {
         public string FileId { get; init; } = string.Empty;
         public ViewerStreamPurpose Purpose { get; init; }
+        public bool Completed { get; set; }
     }
 
     private sealed class ViewerFileTooLargeException : Exception
@@ -43,6 +45,8 @@ public sealed partial class MainWindow
 
     private readonly Queue<ViewerStreamRequest> _streamRequests = [];
     private readonly Dictionary<string, ViewerKind> _viewerKindsByFileId = [];
+    private string? _viewerStreamUrl;
+    private bool _viewerInlineStreamPending;
     private CancellationTokenSource? _viewerLoadCts;
     private int _viewerLoadGeneration;
 
@@ -140,6 +144,8 @@ public sealed partial class MainWindow
 
     private void ResetViewerContentForOpen()
     {
+        _viewerStreamUrl = null;
+        _viewerInlineStreamPending = false;
         ResetPdfViewer();
         ResetTextViewer();
         ResetMarkdownViewer();
@@ -181,8 +187,31 @@ public sealed partial class MainWindow
 
     private void RequestInlineStream(string fileId)
     {
-        _streamRequests.Enqueue(new ViewerStreamRequest { FileId = fileId, Purpose = ViewerStreamPurpose.Inline });
+        var request = new ViewerStreamRequest { FileId = fileId, Purpose = ViewerStreamPurpose.Inline };
+        _streamRequests.Enqueue(request);
+        if (_viewerFileId == fileId)
+        {
+            _viewerInlineStreamPending = true;
+            ViewerStreamBtn.IsEnabled = false;
+            _ = FailInlineStreamIfQuietAsync(request, fileId, _viewerLoadGeneration, _viewerLoadCts?.Token ?? CancellationToken.None);
+        }
         _core.Stream(fileId);
+    }
+
+    private async Task FailInlineStreamIfQuietAsync(ViewerStreamRequest request, string fileId, int generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (request.Completed || !ViewerLoadCurrent(generation, fileId)) return;
+        _viewerInlineStreamPending = false;
+        UpdateViewerChrome();
+        ShowViewerMessage("Preparing this stream is taking longer than expected. You can wait, or use Download instead.", loading: false);
     }
 
     private void RequestExternalStream(string fileId)
@@ -194,6 +223,7 @@ public sealed partial class MainWindow
     private void HandleStreamUrlEvent(string streamUrl, string mimeType)
     {
         var request = _streamRequests.Count > 0 ? _streamRequests.Dequeue() : null;
+        if (request is not null) request.Completed = true;
         if (request is null || request.Purpose == ViewerStreamPurpose.External)
         {
             OpenStreamExternally(streamUrl);
@@ -218,6 +248,8 @@ public sealed partial class MainWindow
     {
         if (_viewerFileId != fileId || !_filesById.TryGetValue(fileId, out var file)) return;
 
+        _viewerInlineStreamPending = false;
+        _viewerStreamUrl = streamUrl;
         var resolved = ResolveViewerKind(file, mimeType);
         if (resolved == ViewerKind.Other)
         {
@@ -259,15 +291,21 @@ public sealed partial class MainWindow
 
     private static async Task<byte[]> DownloadViewerBytesAsync(string url, long maxBytes, CancellationToken cancellationToken)
     {
-        using var response = await ViewerHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Range = new RangeHeaderValue(0, maxBytes - 1);
+        using var response = await ViewerHttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
         {
             throw new ViewerFileTooLargeException();
         }
+        if (response.Content.Headers.ContentRange?.Length is long rangeLength && rangeLength > maxBytes)
+        {
+            throw new ViewerFileTooLargeException();
+        }
 
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-        var output = new MemoryStream((int)Math.Min(maxBytes, int.MaxValue));
+        using var output = new MemoryStream((int)Math.Min(maxBytes, int.MaxValue));
         var buffer = new byte[64 * 1024];
         long total = 0;
         while (true)

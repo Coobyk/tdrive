@@ -89,6 +89,7 @@ public sealed partial class MainWindow
         ViewerZoomLabel.Content = $"{_viewerZoom * 100:0}%";
         ViewerStreamBtn.Content = _viewerKind is ViewerKind.Video or ViewerKind.Audio ? "Play externally" : "Open externally";
         ViewerStreamBtn.Visibility = Visibility.Visible;
+        ViewerStreamBtn.IsEnabled = !_viewerInlineStreamPending;
         var zoomControls = _viewerKind is ViewerKind.Image or ViewerKind.Pdf ? Visibility.Visible : Visibility.Collapsed;
         ViewerZoomOutBtn.Visibility = zoomControls;
         ViewerZoomLabel.Visibility = zoomControls;
@@ -96,6 +97,8 @@ public sealed partial class MainWindow
         var siblings = ViewableSiblings();
         ViewerPrevBtn.IsEnabled = siblings.Count > 1;
         ViewerNextBtn.IsEnabled = siblings.Count > 1;
+        AudioPrevBtn.IsEnabled = siblings.Count > 1;
+        AudioNextBtn.IsEnabled = siblings.Count > 1;
     }
 
     private List<FileDto> ViewableSiblings()
@@ -147,6 +150,8 @@ public sealed partial class MainWindow
         ResetMarkdownViewer();
         ResetAudioViewer();
         HideStreamedViewerPanels();
+        _viewerStreamUrl = null;
+        _viewerInlineStreamPending = false;
         ViewerImage.Source = null;
         ViewerImage.Visibility = Visibility.Collapsed;
         _viewerFileId = null;
@@ -195,6 +200,12 @@ public sealed partial class MainWindow
             case VirtualKey.Right:
                 ViewerStep(1);
                 break;
+            case VirtualKey.PageUp when _viewerKind == ViewerKind.Pdf:
+                ShowPdfPage(-1);
+                break;
+            case VirtualKey.PageDown when _viewerKind == ViewerKind.Pdf:
+                ShowPdfPage(1);
+                break;
             case VirtualKey.Add:
                 SetViewerZoom(_viewerZoom * 1.25);
                 break;
@@ -239,7 +250,13 @@ public sealed partial class MainWindow
 
     private void ViewerStream_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewerFileId is not null) RequestExternalStream(_viewerFileId);
+        if (_viewerFileId is null) return;
+        if (!string.IsNullOrEmpty(_viewerStreamUrl))
+        {
+            OpenStreamExternally(_viewerStreamUrl);
+            return;
+        }
+        if (!_viewerInlineStreamPending) RequestExternalStream(_viewerFileId);
     }
 
     private void ViewerDetails_Click(object sender, RoutedEventArgs e)

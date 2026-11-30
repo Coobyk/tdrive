@@ -22,6 +22,8 @@ public sealed partial class MainWindow
             MarkdownRawText.Text = text;
             RenderMarkdown(text);
             SetMarkdownMode(rendered: true);
+            MarkdownRenderedScroll.ChangeView(0, 0, null, true);
+            MarkdownRawScroll.ChangeView(0, 0, null, true);
             HideStreamedViewerPanels();
             MarkdownViewerPanel.Visibility = Visibility.Visible;
             ViewerMessagePanel.Visibility = Visibility.Collapsed;

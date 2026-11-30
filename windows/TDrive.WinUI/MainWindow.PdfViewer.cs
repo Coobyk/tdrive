@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     private InMemoryRandomAccessStream? _pdfStream;
     private int _pdfPageIndex;
     private int _pdfPageCount;
+    private int _pdfRenderGeneration;
 
     private async Task LoadPdfViewerAsync(FileDto file, string streamUrl, int generation)
     {
@@ -56,6 +57,7 @@ public sealed partial class MainWindow
             }
 
             PdfViewerPanel.Visibility = Visibility.Visible;
+            PdfScrollViewer.ChangeView(0, 0, null, true);
             ViewerMessagePanel.Visibility = Visibility.Collapsed;
             ViewerLoadingRing.IsActive = false;
             await RenderPdfPageAsync(generation);
@@ -91,23 +93,25 @@ public sealed partial class MainWindow
         var document = _pdfDocument;
         if (document is null || _viewerFileId is null) return;
         var fileId = _viewerFileId;
+        var renderGeneration = ++_pdfRenderGeneration;
+        var cancellationToken = _viewerLoadCts?.Token ?? CancellationToken.None;
 
         PdfLoadingRing.Visibility = Visibility.Visible;
         PdfLoadingRing.IsActive = true;
         try
         {
-            var page = document.GetPage((uint)_pdfPageIndex);
+            using var page = document.GetPage((uint)_pdfPageIndex);
             var displayWidth = PdfBaseDisplayWidth() * _viewerZoom;
             var renderWidth = (uint)Math.Clamp(PdfBaseDisplayWidth() * _viewerZoom * 1.5, 384, 2600);
             using var renderedStream = new InMemoryRandomAccessStream();
             var options = new PdfPageRenderOptions { DestinationWidth = renderWidth };
-            await page.RenderToStreamAsync(renderedStream, options);
-            if (!ViewerLoadCurrent(generation, fileId) || _pdfDocument != document) return;
+            await page.RenderToStreamAsync(renderedStream, options).AsTask(cancellationToken);
+            if (renderGeneration != _pdfRenderGeneration || !ViewerLoadCurrent(generation, fileId) || _pdfDocument != document) return;
 
             renderedStream.Seek(0);
             var bitmap = new BitmapImage();
             await bitmap.SetSourceAsync(renderedStream);
-            if (!ViewerLoadCurrent(generation, fileId) || _pdfDocument != document) return;
+            if (renderGeneration != _pdfRenderGeneration || !ViewerLoadCurrent(generation, fileId) || _pdfDocument != document) return;
 
             PdfPageImage.Source = bitmap;
             PdfPageImage.Width = displayWidth;
@@ -115,22 +119,27 @@ public sealed partial class MainWindow
             PdfPrevPageBtn.IsEnabled = _pdfPageIndex > 0;
             PdfNextPageBtn.IsEnabled = _pdfPageIndex + 1 < _pdfPageCount;
         }
+        catch (OperationCanceledException) { }
         catch
         {
-            if (ViewerLoadCurrent(generation, fileId))
+            if (renderGeneration == _pdfRenderGeneration && ViewerLoadCurrent(generation, fileId))
             {
                 ShowViewerMessage("Could not render this PDF page. Try another page, Download, or Open externally.", loading: false);
             }
         }
         finally
         {
-            PdfLoadingRing.IsActive = false;
-            PdfLoadingRing.Visibility = Visibility.Collapsed;
+            if (renderGeneration == _pdfRenderGeneration)
+            {
+                PdfLoadingRing.IsActive = false;
+                PdfLoadingRing.Visibility = Visibility.Collapsed;
+            }
         }
     }
 
     private void ResetPdfViewer()
     {
+        _pdfRenderGeneration++;
         _pdfDocument = null;
         _pdfStream?.Dispose();
         _pdfStream = null;

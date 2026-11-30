@@ -96,8 +96,9 @@ public sealed partial class MainWindow
 
     private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (ViewerOverlay.Visibility == Visibility.Visible && TryHandleViewerKey(e))
+        if (ViewerOverlay.Visibility == Visibility.Visible)
         {
+            TryHandleViewerKey(e);
             return;
         }
 
