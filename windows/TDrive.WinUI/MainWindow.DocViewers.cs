@@ -178,7 +178,12 @@ public sealed partial class MainWindow
     {
         var cap = InlineViewerSizeCap(kind);
         if (cap == long.MaxValue || file.LogicalSize <= cap) return true;
-        var kindLabel = kind == ViewerKind.Pdf ? "PDF" : "text";
+        var kindLabel = kind switch
+        {
+            ViewerKind.Pdf => "PDF",
+            ViewerKind.Markdown => "Markdown",
+            _ => "text"
+        };
         ShowViewerMessage(
             $"This {kindLabel} file is {UnadoptedDto.FormatBytes(file.LogicalSize)}, above the {UnadoptedDto.FormatBytes(cap)} in-memory preview limit. Use Download or Open externally instead.",
             loading: false);
@@ -289,15 +294,31 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task<byte[]> DownloadViewerBytesAsync(string url, long maxBytes, CancellationToken cancellationToken)
+    private static Task<byte[]> DownloadViewerBytesAsync(string url, long maxBytes, CancellationToken cancellationToken) =>
+        DownloadViewerBytesAsync(url, maxBytes, cancellationToken, useRange: true);
+
+    private static async Task<byte[]> DownloadViewerBytesAsync(string url, long maxBytes, CancellationToken cancellationToken, bool useRange)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.Range = new RangeHeaderValue(0, maxBytes - 1);
-        using var response = await ViewerHttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
+        if (useRange)
         {
-            throw new ViewerFileTooLargeException();
+            request.Headers.Range = new RangeHeaderValue(0, maxBytes - 1);
+        }
+        using var response = await ViewerHttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (useRange && (int)response.StatusCode == 416)
+        {
+            response.Dispose();
+            return await DownloadViewerBytesAsync(url, maxBytes, cancellationToken, useRange: false);
+        }
+        response.EnsureSuccessStatusCode();
+        var initialCapacity = 0;
+        if (response.Content.Headers.ContentLength is long contentLength)
+        {
+            if (contentLength > maxBytes)
+            {
+                throw new ViewerFileTooLargeException();
+            }
+            initialCapacity = (int)contentLength;
         }
         if (response.Content.Headers.ContentRange?.Length is long rangeLength && rangeLength > maxBytes)
         {
@@ -305,7 +326,7 @@ public sealed partial class MainWindow
         }
 
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var output = new MemoryStream((int)Math.Min(maxBytes, int.MaxValue));
+        using var output = new MemoryStream(initialCapacity);
         var buffer = new byte[64 * 1024];
         long total = 0;
         while (true)
