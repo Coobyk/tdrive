@@ -175,12 +175,29 @@ impl Worker {
             return Err(anyhow!("no body messages for this file"));
         }
         stream::ensure_server(self.remote()?).await?;
-        let url = stream::open(stream::Session {
+        let preview = self
+            .namespace
+            .renditions
+            .get(obj)
+            .and_then(|m| {
+                m.get(wire::RENDITION_PREVIEW)
+                    .or_else(|| m.get(wire::RENDITION_THUMB))
+            })
+            .map(|(id, r)| stream::PreviewSource {
+                parts: vec![(*id, r.size)],
+                stored_size: r.size,
+                encrypted: r.encrypted,
+            });
+        let url = stream::open(stream::Session::new(
             parts,
-            plaintext_size: file.logical_size(),
-            name: file.name,
-            encrypted: file.encrypted,
-        })?;
+            file.logical_size(),
+            file.name,
+            file.encrypted,
+            self.channel_id,
+            obj.to_string(),
+            file.upload_time,
+            preview,
+        ))?;
         self.emit(Event::StreamUrl { url });
         Ok(())
     }
