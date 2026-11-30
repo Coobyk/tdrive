@@ -275,6 +275,16 @@ public sealed class NativeCore : IDisposable
     public void Stream(string obj) => Dispatch(new { cmd = "Stream", obj });
     public void Mount(string dir) => Dispatch(new { cmd = "Mount", dir });
     public void Unmount() => Dispatch(new { cmd = "Unmount" });
+    public void BackupAddSource(string path, string? name = null) =>
+        Dispatch(new { cmd = "BackupAddSource", path, name });
+    public void BackupRemoveSource(string sourceId) =>
+        Dispatch(new { cmd = "BackupRemoveSource", source_id = sourceId });
+    public void BackupConfigure(bool enabled, bool photos, bool videos, string destinationParent) =>
+        Dispatch(new { cmd = "BackupConfigure", enabled, photos, videos, destination_parent = destinationParent });
+    public void BackupPause() => Dispatch(new { cmd = "BackupPause" });
+    public void BackupResume() => Dispatch(new { cmd = "BackupResume" });
+    public void BackupRetry(string? key = null) => Dispatch(new { cmd = "BackupRetry", key });
+    public void BackupStatus() => Dispatch(new { cmd = "BackupStatus" });
     public void ListAccounts() => Dispatch(new { cmd = "ListAccounts" });
     public void SwitchAccount(string id) => Dispatch(new { cmd = "SwitchAccount", id });
     public void AddAccount() => Dispatch(new { cmd = "AddAccount" });

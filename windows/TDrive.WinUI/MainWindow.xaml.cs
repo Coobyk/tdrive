@@ -164,6 +164,7 @@ public sealed partial class MainWindow : Window
         DrivesPage.Visibility = tag == "drives" ? Visibility.Visible : Visibility.Collapsed;
         TrashPage.Visibility = tag == "trash" ? Visibility.Visible : Visibility.Collapsed;
         UnadoptedPage.Visibility = tag == "unadopted" ? Visibility.Visible : Visibility.Collapsed;
+        BackupPage.Visibility = tag == "backup" ? Visibility.Visible : Visibility.Collapsed;
         AccountsPage.Visibility = tag == "accounts" ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -281,6 +282,7 @@ public sealed partial class MainWindow : Window
                     }
                     ShowMainShell("drive");
                     RebuildVisibleEntries();
+                    _core.BackupStatus();
                     if (pending > 0)
                     {
                         _core.ResumeUploads();
@@ -314,6 +316,10 @@ public sealed partial class MainWindow : Window
                 _vaultUnlocked = root.GetProperty("unlocked").GetBoolean();
                 _vaultHint = root.TryGetProperty("hint", out var vh) ? (vh.GetString() ?? "") : "";
                 UpdateVaultBadge();
+                break;
+
+            case "BackupStatus":
+                ApplyBackupStatus(root);
                 break;
 
             case "SyncState":
@@ -724,6 +730,11 @@ public sealed partial class MainWindow : Window
             case "settings":
                 _ = ShowSettingsDialogAsync();
                 RestoreDriveNavSelection();
+                break;
+            case "backup":
+                EnsureBackupUi();
+                _core.BackupStatus();
+                SwitchPage("backup");
                 break;
             case "accounts":
                 _core.ListAccounts();
