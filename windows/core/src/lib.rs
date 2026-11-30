@@ -671,6 +671,14 @@ pub enum CommandDto {
         parent: String,
         identity: String,
     },
+    SourceSaveEncrypted {
+        kind: SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+        parent: String,
+        identity: String,
+    },
 }
 
 fn default_source_limit() -> usize {
@@ -982,6 +990,21 @@ impl From<CommandDto> for Command {
                 parent,
                 identity,
             } => Command::SourceSave {
+                kind,
+                id,
+                generation,
+                msg_id,
+                parent,
+                identity,
+            },
+            CommandDto::SourceSaveEncrypted {
+                kind,
+                id,
+                generation,
+                msg_id,
+                parent,
+                identity,
+            } => Command::SourceSaveEncrypted {
                 kind,
                 id,
                 generation,
@@ -1999,6 +2022,7 @@ mod tests {
             r#"{"cmd":"SourceTopics","kind":"supergroup","id":42,"generation":"g","limit":20}"#,
             r#"{"cmd":"SourceStream","kind":"channel","id":42,"generation":"g","msg_id":7}"#,
             r#"{"cmd":"SourceSave","kind":"channel","id":42,"generation":"g","msg_id":7,"parent":"","identity":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+            r#"{"cmd":"SourceSaveEncrypted","kind":"channel","id":42,"generation":"g","msg_id":7,"parent":"","identity":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
             r#"{"cmd":"BackupAddSource","path":"C:\\Photos","name":"Camera roll"}"#,
             r#"{"cmd":"BackupRemoveSource","source_id":"folder-abc"}"#,
             r#"{"cmd":"BackupConfigure","enabled":true,"photos":true,"videos":false,"destination_parent":""}"#,

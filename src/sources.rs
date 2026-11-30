@@ -603,6 +603,11 @@ pub struct SourceMediaItem {
     pub telegram_url: String,
     #[serde(default)]
     pub copy_identity: String,
+    /// Telegram's media-resend fast path preserves exact document bytes only
+    /// for ordinary documents. Encrypted download/re-upload remains available
+    /// for native photos when `copy_identity` is present.
+    #[serde(default)]
+    pub fast_copy: bool,
 }
 
 pub fn fallback_media_name(facts: &SourceMediaFacts) -> String {
@@ -672,7 +677,35 @@ pub fn copy_identity(
     hex::encode(sha2::Sha256::digest(input.as_bytes()))
 }
 
-/// Whether a document can become a byte-identical file in the user's drive.
+/// Whether the source bytes may leave Telegram at all. This is narrower than
+/// `copy_allowed`: native compressed photos cannot be re-sent as byte-identical
+/// documents, but they can still be downloaded byte-for-byte for an encrypted
+/// re-upload. Protected, restricted, paid, and self-destructing media remain
+/// unavailable to both paths.
+pub fn download_copy_allowed(
+    source_protected: bool,
+    facts: &SourceMessageFacts,
+) -> std::result::Result<(), SourceError> {
+    let Some(media) = &facts.media else {
+        return Err(SourceError::CopyNotAllowed);
+    };
+    if facts.msg_id <= 0
+        || media.document_id <= 0
+        || media.size <= 0
+        || media.paid
+        || source_protected
+        || facts.noforwards
+        || facts.restricted
+        || media.ttl_seconds > 0
+        || facts.ttl_period > 0
+    {
+        return Err(SourceError::CopyNotAllowed);
+    }
+    Ok(())
+}
+
+/// Whether a document can become a byte-identical file in the user's drive
+/// through Telegram's media-resend fast path.
 pub fn copy_allowed(
     source_protected: bool,
     facts: &SourceMessageFacts,
@@ -742,6 +775,7 @@ pub fn media_item(
         block_reason: String::new(),
         telegram_url: telegram_url(source_kind, source_id, source_username, facts.msg_id),
         copy_identity: String::new(),
+        fast_copy: copy_allowed(source_protected, facts).is_ok(),
     };
     if facts.restricted {
         item.block_reason = "restricted".into();
@@ -753,7 +787,7 @@ pub fn media_item(
         item.block_reason = "expires".into();
         item.streamable = false;
     }
-    if copy_allowed(source_protected, facts).is_ok() {
+    if download_copy_allowed(source_protected, facts).is_ok() {
         item.copy_identity = copy_identity(
             source_kind,
             source_id,
@@ -1147,6 +1181,20 @@ mod tests {
         f.media.as_mut().unwrap().native_photo = false;
         f.caption = "TDX1|fcommit".into();
         assert_eq!(copy_allowed(false, &f), Err(SourceError::CopyNotAllowed));
+    }
+
+    #[test]
+    fn encrypted_download_copy_allows_native_photos_but_not_protected_media() {
+        let mut f = facts(1);
+        f.media.as_mut().unwrap().native_photo = true;
+        assert!(download_copy_allowed(false, &f).is_ok());
+        assert_eq!(
+            download_copy_allowed(true, &f),
+            Err(SourceError::CopyNotAllowed)
+        );
+        let got = media_item(SourcePeerKind::Channel, 55, "publicname", false, false, &f)
+            .expect("native photo is browsable");
+        assert_eq!(got.copy_identity.len(), 64);
     }
 
     #[test]

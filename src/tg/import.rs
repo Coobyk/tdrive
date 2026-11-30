@@ -129,6 +129,7 @@ impl ImportSink for TelegramImportSink {
                 enc_header_b64: String::new(),
                 paused: false,
                 batch_id: String::new(),
+                transient_source: false,
                 parts,
                 single_session: None,
                 manifest_msg_id: None,

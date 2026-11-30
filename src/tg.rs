@@ -515,6 +515,16 @@ pub enum Command {
         parent: String,
         identity: String,
     },
+    /// Download source media to transfer-owned staging and re-upload it
+    /// through the encrypted, journaled upload pipeline.
+    SourceSaveEncrypted {
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+        parent: String,
+        identity: String,
+    },
     // Internal task→worker messages — spawned transfers report journal
     // and namespace mutations through the loop so state stays owned here.
     /// A locally-emitted op that must be folded into the namespace.
@@ -1514,6 +1524,17 @@ impl Worker {
                 identity,
             } => {
                 self.source_save(kind, id, generation, msg_id, parent, identity)
+                    .await
+            }
+            Command::SourceSaveEncrypted {
+                kind,
+                id,
+                generation,
+                msg_id,
+                parent,
+                identity,
+            } => {
+                self.source_save_encrypted(kind, id, generation, msg_id, parent, identity)
                     .await
             }
             Command::OpApplied { header, msg_id } => {

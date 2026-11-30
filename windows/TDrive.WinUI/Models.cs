@@ -572,3 +572,288 @@ public sealed class TransferViewModel : INotifyPropertyChanged
     private void OnPropertyChanged([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
+
+public sealed class SourceCandidateDto
+{
+    [JsonPropertyName("kind")] public string Kind { get; set; } = string.Empty;
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("access_hash")] public long AccessHash { get; set; }
+    [JsonPropertyName("title")] public string Title { get; set; } = string.Empty;
+    [JsonPropertyName("username")] public string Username { get; set; } = string.Empty;
+    [JsonPropertyName("forum")] public bool Forum { get; set; }
+    [JsonPropertyName("protected")] public bool Protected { get; set; }
+    [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("generation")] public string? Generation { get; set; }
+
+    public string KindLabel => SourceDtoFormatting.PeerKindLabel(Kind);
+    public string Subtitle
+    {
+        get
+        {
+            var parts = new List<string> { KindLabel };
+            if (!string.IsNullOrWhiteSpace(Username)) parts.Add("@" + Username.TrimStart('@'));
+            if (Forum) parts.Add("forum");
+            if (Connected) parts.Add("connected");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public override string ToString() => $"{Title} — {Subtitle}";
+}
+
+public sealed class SourceConnectionDto
+{
+    [JsonPropertyName("kind")] public string Kind { get; set; } = string.Empty;
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("access_hash")] public long AccessHash { get; set; }
+    [JsonPropertyName("title")] public string Title { get; set; } = string.Empty;
+    [JsonPropertyName("username")] public string Username { get; set; } = string.Empty;
+    [JsonPropertyName("forum")] public bool Forum { get; set; }
+    [JsonPropertyName("protected")] public bool Protected { get; set; }
+    [JsonPropertyName("generation")] public string Generation { get; set; } = string.Empty;
+    [JsonPropertyName("public_resolved")] public bool PublicResolved { get; set; }
+    [JsonPropertyName("connected_at")] public long ConnectedAt { get; set; }
+
+    public string Key => SourceDtoFormatting.ConnectionKey(Kind, Id);
+    public string KindLabel => SourceDtoFormatting.PeerKindLabel(Kind);
+    public string Subtitle
+    {
+        get
+        {
+            var parts = new List<string> { KindLabel };
+            if (!string.IsNullOrWhiteSpace(Username)) parts.Add("@" + Username.TrimStart('@'));
+            if (Forum) parts.Add("forum");
+            if (Protected) parts.Add("protected");
+            return string.Join(" · ", parts);
+        }
+    }
+}
+
+public sealed class SourceGroupDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+}
+
+public sealed class SourceGroupAssignmentDto
+{
+    [JsonPropertyName("peer_kind")] public string PeerKind { get; set; } = string.Empty;
+    [JsonPropertyName("peer_id")] public long PeerId { get; set; }
+    [JsonPropertyName("generation")] public string Generation { get; set; } = string.Empty;
+    [JsonPropertyName("group_id")] public string GroupId { get; set; } = string.Empty;
+}
+
+public sealed class SourceOrganizationDto
+{
+    [JsonPropertyName("groups")] public List<SourceGroupDto> Groups { get; set; } = [];
+    [JsonPropertyName("assignments")] public List<SourceGroupAssignmentDto> Assignments { get; set; } = [];
+}
+
+public static class SourceDtoFormatting
+{
+    public static string ConnectionKey(string kind, long id) => kind + ":" + id;
+
+    public static string PeerKindLabel(string kind) => kind switch
+    {
+        "user" => "User",
+        "bot" => "Bot",
+        "saved" => "Saved Messages",
+        "group" => "Group",
+        "supergroup" => "Supergroup",
+        "channel" => "Channel",
+        _ => kind
+    };
+}
+
+public sealed class SourceForumTopicDto
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("title")] public string Title { get; set; } = string.Empty;
+    [JsonPropertyName("icon_color")] public int IconColor { get; set; }
+    [JsonPropertyName("icon_emoji_id")] public string IconEmojiId { get; set; } = string.Empty;
+    [JsonPropertyName("closed")] public bool Closed { get; set; }
+    [JsonPropertyName("hidden")] public bool Hidden { get; set; }
+}
+
+public sealed class SourceMediaItemDto
+{
+    [JsonPropertyName("msg_id")] public long MsgId { get; set; }
+    [JsonPropertyName("topic_id")] public long TopicId { get; set; }
+    [JsonPropertyName("date")] public long Date { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("size")] public long Size { get; set; }
+    [JsonPropertyName("duration")] public long Duration { get; set; }
+    [JsonPropertyName("mime_type")] public string MimeType { get; set; } = string.Empty;
+    [JsonPropertyName("kind")] public string Kind { get; set; } = string.Empty;
+    [JsonPropertyName("caption")] public string Caption { get; set; } = string.Empty;
+    [JsonPropertyName("width")] public int Width { get; set; }
+    [JsonPropertyName("height")] public int Height { get; set; }
+    [JsonPropertyName("grouped_id")] public long? GroupedId { get; set; }
+    [JsonPropertyName("streamable")] public bool Streamable { get; set; }
+    [JsonPropertyName("protected")] public bool Protected { get; set; }
+    [JsonPropertyName("block_reason")] public string BlockReason { get; set; } = string.Empty;
+    [JsonPropertyName("telegram_url")] public string TelegramUrl { get; set; } = string.Empty;
+    [JsonPropertyName("copy_identity")] public string CopyIdentity { get; set; } = string.Empty;
+    [JsonPropertyName("fast_copy")] public bool FastCopy { get; set; }
+}
+
+public sealed class SourceMediaPageDto
+{
+    [JsonPropertyName("peer_kind")] public string PeerKind { get; set; } = string.Empty;
+    [JsonPropertyName("peer_id")] public long PeerId { get; set; }
+    [JsonPropertyName("generation")] public string Generation { get; set; } = string.Empty;
+    [JsonPropertyName("items")] public List<SourceMediaItemDto> Items { get; set; } = [];
+    [JsonPropertyName("forum")] public bool Forum { get; set; }
+    [JsonPropertyName("topic_id")] public long TopicId { get; set; }
+    [JsonPropertyName("topics")] public List<SourceForumTopicDto> Topics { get; set; } = [];
+    [JsonPropertyName("next_offset_id")] public long NextOffsetId { get; set; }
+    [JsonPropertyName("has_more")] public bool HasMore { get; set; }
+}
+
+public sealed class SourceTopicPageDto
+{
+    [JsonPropertyName("peer_kind")] public string PeerKind { get; set; } = string.Empty;
+    [JsonPropertyName("peer_id")] public long PeerId { get; set; }
+    [JsonPropertyName("generation")] public string Generation { get; set; } = string.Empty;
+    [JsonPropertyName("forum")] public bool Forum { get; set; }
+    [JsonPropertyName("topics")] public List<SourceForumTopicDto> Topics { get; set; } = [];
+    [JsonPropertyName("next_offset_date")] public long NextOffsetDate { get; set; }
+    [JsonPropertyName("next_offset_id")] public long NextOffsetId { get; set; }
+    [JsonPropertyName("next_offset_topic")] public long NextOffsetTopic { get; set; }
+    [JsonPropertyName("has_more")] public bool HasMore { get; set; }
+}
+
+public sealed class SourceListRowViewModel
+{
+    public required string Key { get; init; }
+    public bool IsGroup { get; init; }
+    public SourceGroupDto? Group { get; init; }
+    public SourceConnectionDto? Connection { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string Subtitle { get; init; } = string.Empty;
+    public int IndentLevel { get; init; }
+
+    public Thickness Indent => new(IndentLevel * 18, 0, 0, 0);
+    public Visibility GroupVisibility => IsGroup && Group is not null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ConnectionVisibility => IsGroup ? Visibility.Collapsed : Visibility.Visible;
+    public string IconGlyph => IsGroup ? "\uE8B7" : Connection?.Kind == "saved" ? "\uE718" : "\uE8D4";
+}
+
+public sealed class SourceTopicRowViewModel
+{
+    public long Id { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string Subtitle { get; init; } = string.Empty;
+    public bool IsAllTopics { get; init; }
+}
+
+public sealed class SourceMediaItemViewModel : INotifyPropertyChanged
+{
+    private BitmapImage? _thumbnail;
+    private string _albumHeader = string.Empty;
+
+    public SourceMediaItemViewModel(SourceMediaItemDto item)
+    {
+        Item = item;
+    }
+
+    public SourceMediaItemDto Item { get; }
+    public long MsgId => Item.MsgId;
+    public long TopicId => Item.TopicId;
+    public long? GroupedId => Item.GroupedId;
+    public string Name => Item.Name;
+    public string Caption => Item.Caption;
+    public string CopyIdentity => Item.CopyIdentity;
+    public bool FastCopy => Item.FastCopy;
+    public bool Streamable => Item.Streamable;
+    public string TelegramUrl => Item.TelegramUrl;
+    public string Kind => Item.Kind;
+    public bool IsImage => Item.Kind == "image";
+    public bool IsVideo => Item.Kind == "video";
+    public bool IsAudio => Item.Kind == "audio";
+    public bool IsPlayable => Item.Streamable && (IsVideo || IsAudio);
+    public bool CanFastCopy => Item.FastCopy && !string.IsNullOrEmpty(Item.CopyIdentity);
+    public bool CanEncryptedCopy => !string.IsNullOrEmpty(Item.CopyIdentity);
+
+    public string SizeText => UnadoptedDto.FormatBytes(Item.Size);
+    public string DateText => Item.Date > 0
+        ? DateTimeOffset.FromUnixTimeSeconds(Item.Date).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+        : string.Empty;
+    public string KindLabel => Item.Kind switch
+    {
+        "image" => "Photo",
+        "video" => "Video",
+        "audio" => "Audio",
+        _ => "Document"
+    };
+    public string IconGlyph => Item.Kind switch
+    {
+        "image" => "\uE91B",
+        "video" => "\uE714",
+        "audio" => "\uE8D6",
+        _ => "\uE8A5"
+    };
+    public string MetaText
+    {
+        get
+        {
+            var parts = new List<string> { SizeText };
+            if (Item.Duration > 0) parts.Add(TimeSpan.FromSeconds(Item.Duration).ToString(@"mm\:ss"));
+            if (Item.Width > 0 && Item.Height > 0) parts.Add($"{Item.Width}×{Item.Height}");
+            return string.Join(" · ", parts);
+        }
+    }
+    public string CaptionPreview => string.IsNullOrWhiteSpace(Item.Caption)
+        ? string.Empty
+        : Item.Caption.Length <= 140 ? Item.Caption : Item.Caption[..140] + "…";
+    public Visibility CaptionVisibility => string.IsNullOrWhiteSpace(CaptionPreview) ? Visibility.Collapsed : Visibility.Visible;
+    public string BlockedText => string.IsNullOrWhiteSpace(Item.BlockReason) ? string.Empty : $"Blocked: {Item.BlockReason}";
+    public Visibility BlockedVisibility => string.IsNullOrWhiteSpace(Item.BlockReason) ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility PlayVisibility => IsPlayable ? Visibility.Visible : Visibility.Collapsed;
+
+    public BitmapImage? Thumbnail
+    {
+        get => _thumbnail;
+        private set
+        {
+            _thumbnail = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ThumbnailVisibility));
+            OnPropertyChanged(nameof(IconVisibility));
+        }
+    }
+
+    public Visibility ThumbnailVisibility => Thumbnail is not null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility IconVisibility => Thumbnail is null ? Visibility.Visible : Visibility.Collapsed;
+
+    public string AlbumHeader
+    {
+        get => _albumHeader;
+        private set
+        {
+            _albumHeader = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(AlbumHeaderVisibility));
+        }
+    }
+    public Visibility AlbumHeaderVisibility => string.IsNullOrEmpty(AlbumHeader) ? Visibility.Collapsed : Visibility.Visible;
+
+    public void SetThumbnailUrl(string url)
+    {
+        try
+        {
+            Thumbnail = new BitmapImage(new Uri(url));
+        }
+        catch
+        {
+            Thumbnail = null;
+        }
+    }
+
+    public void SetAlbumHeader(string value) => AlbumHeader = value;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}

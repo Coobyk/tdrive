@@ -712,6 +712,209 @@ impl Worker {
         Ok(())
     }
 
+    /// Queue the encrypted source-copy pipeline. The first half streams the
+    /// source media to transfer-owned staging; the second half is an ordinary
+    /// journaled upload job, so chunk receipts, pause/resume, crash recovery,
+    /// encryption, multipart publication, and renditions are exactly those of
+    /// user-initiated uploads.
+    pub(super) async fn source_save_encrypted(
+        &mut self,
+        kind: srcs::SourcePeerKind,
+        id: i64,
+        generation: String,
+        msg_id: i64,
+        parent: String,
+        identity: String,
+    ) -> Result<()> {
+        let conn = self.source_conn(kind, id, &generation)?;
+        let raw = fetch_exact_message(self.client()?, &conn, msg_id)
+            .await?
+            .ok_or(srcs::SourceError::CopyChanged)?;
+        let facts = facts_from_raw(&raw).ok_or(srcs::SourceError::CopyNotAllowed)?;
+        srcs::download_copy_allowed(conn.protected, &facts)?;
+        let media = facts.media.clone().unwrap_or_default();
+        let actual = srcs::copy_identity(kind, id, msg_id, media.document_id, media.size);
+        if actual != identity {
+            return Err(srcs::SourceError::CopyChanged.into());
+        }
+        if self.master_key.lock().unwrap().is_none() {
+            anyhow::bail!("unlock the vault before making an encrypted copy");
+        }
+        if media.size > LARGE_FILE_MAX_BYTES {
+            anyhow::bail!("file exceeds the maximum upload size");
+        }
+        let stored_size = crypto::ciphertext_size(media.size as u64) as i64;
+        if stored_size > MAX_PART_BYTES {
+            let part_count = (stored_size + MAX_PART_BYTES - 1) / MAX_PART_BYTES;
+            if part_count as usize > MAX_PARTS {
+                anyhow::bail!("file would exceed the {MAX_PARTS} part limit");
+            }
+        }
+
+        let name = srcs::fallback_media_name(&media);
+        let name = self.unique_remote_name(&parent, &name);
+        let key = uuid::Uuid::new_v4().to_string();
+        let transfer_id = upload_transfer_id(&key);
+        let label = format!("Encrypted copy: {name}");
+        self.spawn_cancellable(&transfer_id, &label, move |ctx| async move {
+            Self::run_source_save_encrypted_task(
+                &ctx,
+                conn,
+                msg_id,
+                parent,
+                name,
+                key,
+                media.size,
+            )
+            .await
+        })
+    }
+
+    async fn run_source_save_encrypted_task(
+        ctx: &TransferCtx,
+        conn: srcs::SourceConnection,
+        msg_id: i64,
+        parent: String,
+        name: String,
+        key: String,
+        plaintext_size: i64,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let transfer_id = upload_transfer_id(&key);
+        ctx.update(
+            &transfer_id,
+            &format!("Downloading encrypted copy: {name}"),
+            0,
+            plaintext_size,
+            TransferState::Active,
+        );
+
+        let client = ctx.remote.client.clone();
+        let source_peer = peer_ref(&conn);
+        let messages = client
+            .get_messages_by_id(source_peer, &[msg_id as i32])
+            .await?;
+        let media = messages
+            .into_iter()
+            .flatten()
+            .next()
+            .and_then(|m| m.media())
+            .ok_or(srcs::SourceError::Unavailable)?;
+        let telegram_size = media_size(&media) as i64;
+        if telegram_size != plaintext_size {
+            return Err(srcs::SourceError::CopyChanged.into());
+        }
+
+        let staging_dir = config::staging_dir().unwrap_or_else(|_| std::env::temp_dir());
+        std::fs::create_dir_all(&staging_dir)?;
+        let staging_final = staging_dir.join(format!("tdrive-source-{key}.plain"));
+        let staging_part = staging_dir.join(format!("tdrive-source-{key}.download"));
+        let _ = std::fs::remove_file(&staging_part);
+        let download_result = async {
+            let mut out = tokio::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&staging_part)
+                .await?;
+            let mut written = 0i64;
+            let mut download = client.iter_download(&media).chunk_size(crate::remote::BODY_CHUNK);
+            while let Some(chunk) = download.next().await? {
+                if ctx.token.is_cancelled() {
+                    anyhow::bail!("encrypted source copy cancelled");
+                }
+                out.write_all(&chunk).await?;
+                written += chunk.len() as i64;
+                ctx.update(
+                    &transfer_id,
+                    &format!("Downloading encrypted copy: {name}"),
+                    written,
+                    plaintext_size,
+                    TransferState::Active,
+                );
+            }
+            out.sync_data().await?;
+            drop(out);
+            if written != plaintext_size {
+                anyhow::bail!(
+                    "source media length changed while downloading ({written} != {plaintext_size})"
+                );
+            }
+            tokio::fs::rename(&staging_part, &staging_final).await?;
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if download_result.is_err() {
+            let _ = std::fs::remove_file(&staging_part);
+        }
+        download_result?;
+
+        let stored_size = crypto::ciphertext_size(plaintext_size as u64) as i64;
+        let multipart = stored_size > MAX_PART_BYTES;
+        let parts = if multipart {
+            let part_count = (stored_size + MAX_PART_BYTES - 1) / MAX_PART_BYTES;
+            (0..part_count as usize)
+                .map(|i| {
+                    let start = i as i64 * MAX_PART_BYTES;
+                    PartReceipt {
+                        index: i as i32,
+                        msg_id: None,
+                        size: (stored_size - start).min(MAX_PART_BYTES),
+                        session: None,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (source_size, source_mtime_secs, source_mtime_nanos) =
+            crate::journal::source_identity(&staging_final);
+        let job = UploadJob {
+            upload_uuid: key.clone(),
+            channel_id: ctx.peer.id.bare_id_unchecked(),
+            local_path: staging_final.clone(),
+            source_path: staging_final.clone(),
+            name: name.clone(),
+            parent: parent.clone(),
+            stored_size,
+            plaintext_size,
+            source_size,
+            source_mtime_secs,
+            source_mtime_nanos,
+            encrypted: true,
+            enc_salt_b64: String::new(),
+            enc_header_b64: String::new(),
+            paused: false,
+            batch_id: String::new(),
+            transient_source: true,
+            parts,
+            single_session: None,
+            manifest_msg_id: None,
+            started_at: ops::unix_now(),
+        };
+        ctx.journal(Command::UploadJobStarted { job: job.clone() });
+        let result = if job.is_multipart() {
+            Self::run_upload_task(ctx, job).await
+        } else {
+            Self::run_single_upload_task(ctx, job).await
+        };
+        if result.is_ok() {
+            let file_id = ctx
+                .remote
+                .namespace()
+                .files
+                .values()
+                .find(|f| f.parent == parent && f.name == name)
+                .map(|f| f.id.clone())
+                .unwrap_or_default();
+            ctx.emit(Event::SourceSaveDone {
+                file_id,
+                path: format!("{}/{}", parent.trim_end_matches('/'), name),
+            });
+        }
+        result
+    }
+
     pub(super) async fn source_save(
         &mut self,
         kind: srcs::SourcePeerKind,
