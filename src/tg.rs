@@ -1,6 +1,10 @@
 //! Telegram worker — owns the grammers client on a dedicated tokio runtime
 //! thread and translates UI commands into MTProto calls.
 
+use crate::archive::{
+    ArchiveImportMode, FileCollisionPolicy, FolderCollisionPolicy, ImportExecutionSummary,
+    ImportProgressUpdate,
+};
 use crate::config;
 use crate::crypto::{self, VaultConfig};
 use crate::dav;
@@ -32,6 +36,7 @@ mod auth;
 mod backup;
 mod download;
 mod drives;
+mod import;
 mod media;
 mod surfaces;
 mod sync;
@@ -160,6 +165,15 @@ pub enum Command {
         /// `7z -p` password — also enables header encryption
         /// (`-mhe`) so even filenames stay hidden.
         password: Option<String>,
+    },
+    /// Import a zip/tar/tgz archive either as one opaque uploaded file or
+    /// by extracting it and recreating its tree under `parent`.
+    ImportArchive {
+        path: PathBuf,
+        parent: String,
+        mode: ArchiveImportMode,
+        folder_policy: FolderCollisionPolicy,
+        file_policy: FileCollisionPolicy,
     },
     SetUploadLimit {
         n: usize,
@@ -312,6 +326,10 @@ pub enum Command {
         pix: i32,
         msg_id: i64,
     },
+    /// Insert a multipart job minted inside a detached transfer task.
+    UploadJobStarted {
+        job: UploadJob,
+    },
     UploadJobPatch {
         uuid: String,
         local_path: PathBuf,
@@ -374,6 +392,11 @@ pub enum Event {
     },
     Namespace(Arc<Namespace>),
     Transfer(TransferUpdate),
+    /// Aggregate extraction/import progress, distinct from the per-file
+    /// Transfer rows emitted while each extracted file uploads.
+    ImportProgress(ImportProgressUpdate),
+    /// Final import accounting, including bounded per-file failure samples.
+    ImportFinished(ImportExecutionSummary),
     Error {
         context: &'static str,
         message: String,
@@ -760,6 +783,16 @@ impl Worker {
                 parent,
                 password,
             } => self.upload_archive(items, name, parent, password).await,
+            Command::ImportArchive {
+                path,
+                parent,
+                mode,
+                folder_policy,
+                file_policy,
+            } => {
+                self.import_archive(path, parent, mode, folder_policy, file_policy)
+                    .await
+            }
             Command::SetUploadLimit { n } => {
                 let n = n.clamp(1, crate::config::MAX_UPLOAD_LIMIT);
                 self.upload_sem = Arc::new(tokio::sync::Semaphore::new(n));
@@ -903,6 +936,18 @@ impl Worker {
                     }
                 }
                 self.save_journal();
+                Ok(())
+            }
+            Command::UploadJobStarted { job } => {
+                if !self
+                    .journal
+                    .uploads
+                    .iter()
+                    .any(|j| j.upload_uuid == job.upload_uuid)
+                {
+                    self.journal.uploads.push(job);
+                    self.save_journal();
+                }
                 Ok(())
             }
             Command::UploadJobPatch {
