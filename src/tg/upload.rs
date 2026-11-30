@@ -501,7 +501,12 @@ impl Worker {
             enc_salt_b64: String::new(),
             enc_header_b64: String::new(),
             paused: false,
-            batch_id: String::new(),
+            batch_id: self
+                .upload_queue
+                .batches()
+                .find(|b| b.file(&key).is_some())
+                .map(|b| b.id.clone())
+                .unwrap_or_default(),
             parts,
             single_session: None,
             manifest_msg_id: None,
@@ -522,49 +527,224 @@ impl Worker {
         }
     }
 
-    /// Upload a local directory tree: mkdir ops for each subdir (the obj
-    /// id is client-generated so we know parents before files go up),
-    /// then a spawned upload task per file.
+    fn emit_batch_snapshot(&mut self, batch: &UploadBatch) {
+        let aggregate = batch.aggregate();
+        let bytes_per_sec = if batch.state == UploadBatchState::Active {
+            self.batch_meter
+                .get(&batch.id)
+                .map(|(started, _)| {
+                    let secs = started.elapsed().as_secs_f64().max(0.001);
+                    (aggregate.sent_bytes as f64 / secs) as i64
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.emit(Event::UploadBatch(UploadBatchUpdate {
+            id: batch.id.clone(),
+            state: batch.state,
+            total_files: aggregate.total_files,
+            completed_files: aggregate.completed_files,
+            failed_files: aggregate.failed_files,
+            cancelled_files: aggregate.cancelled_files,
+            total_bytes: aggregate.total_bytes,
+            sent_bytes: aggregate.sent_bytes,
+            bytes_per_sec,
+            files: batch.files.clone(),
+        }));
+    }
+
+    pub(super) fn emit_batch_update(&mut self, batch_id: &str) {
+        if let Some(batch) = self.upload_queue.get(batch_id).cloned() {
+            self.emit_batch_snapshot(&batch);
+        }
+    }
+
+    fn batch_scan_key(batch_id: &str) -> String {
+        format!("ubscan:{batch_id}")
+    }
+
+    /// Activate the next per-drive waiting batch when the active slot is
+    /// free. Paused batches deliberately keep the slot so FIFO order cannot
+    /// be jumped while their in-flight files drain.
+    fn pump_upload_queue(&mut self) -> Result<()> {
+        let channel_id = self
+            .channel()
+            .map(|p| p.id.bare_id_unchecked())
+            .unwrap_or(0);
+        if channel_id == 0 || self.upload_queue.has_open_batch(channel_id) {
+            return Ok(());
+        }
+        let Some(batch_id) = self.upload_queue.next_waiting(channel_id) else {
+            return Ok(());
+        };
+        self.upload_queue.activate(&batch_id)?;
+        self.batch_meter
+            .insert(batch_id.clone(), (std::time::Instant::now(), 0));
+        self.emit_batch_update(&batch_id);
+        let Some(batch) = self.upload_queue.get(&batch_id).cloned() else {
+            return Ok(());
+        };
+        let token = CancellationToken::new();
+        self.cancels.insert(Self::batch_scan_key(&batch_id), token.clone());
+        let ctx = self.transfer_ctx(token)?;
+        tokio::spawn(async move {
+            let result = Self::upload_items_task(
+                &ctx,
+                batch.id.clone(),
+                batch.items,
+                batch.parent,
+                batch.wrap,
+            )
+            .await;
+            ctx.journal(Command::BatchScanDone {
+                batch_id: batch.id,
+                error: result.err().map(|e| format!("{e:#}")),
+            });
+        });
+        Ok(())
+    }
+
+    /// Start pending batch files up to the configured upload concurrency.
+    /// Tasks that are already running are left alone — batch pause only
+    /// closes the gate in front of unstarted files.
+    pub(super) async fn pump_batch_files(&mut self, batch_id: &str) -> Result<()> {
+        let Some(batch) = self.upload_queue.get(batch_id) else {
+            return Ok(());
+        };
+        if batch.state != UploadBatchState::Active {
+            return Ok(());
+        }
+        let active = batch
+            .files
+            .iter()
+            .filter(|f| f.state == UploadFileState::Active)
+            .count();
+        let capacity = self.upload_limit.saturating_sub(active);
+        let to_start: Vec<UploadBatchFile> = batch
+            .files
+            .iter()
+            .filter(|f| f.state == UploadFileState::Pending)
+            .take(capacity)
+            .cloned()
+            .collect();
+        for file in to_start {
+            let _ = self.upload_queue.mark_file(
+                &file.key,
+                UploadFileState::Active,
+                None,
+            );
+            self.emit_batch_update(batch_id);
+            if let Err(e) = self
+                .upload_keyed(file.path.clone(), file.parent.clone(), file.key.clone())
+                .await
+            {
+                let _ = self.upload_queue.mark_file(
+                    &file.key,
+                    UploadFileState::Failed,
+                    Some(format!("{e:#}")),
+                );
+                self.emit_batch_update(batch_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn finish_batch_if_ready(&mut self, batch_id: &str) -> Result<()> {
+        if self.upload_queue.finalize_if_ready(batch_id).is_some() {
+            self.cancels.remove(&Self::batch_scan_key(batch_id));
+            self.emit_batch_update(batch_id);
+            self.pump_upload_queue()?;
+        } else {
+            self.emit_batch_update(batch_id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn pause_upload_batch(&mut self, id: &str) -> Result<()> {
+        self.upload_queue.pause(id)?;
+        self.emit_batch_update(id);
+        Ok(())
+    }
+
+    pub(super) async fn resume_upload_batch(&mut self, id: &str) -> Result<()> {
+        self.upload_queue.resume(id)?;
+        self.emit_batch_update(id);
+        self.pump_batch_files(id).await
+    }
+
+    pub(super) async fn cancel_upload_batch(&mut self, id: &str) -> Result<()> {
+        self.upload_queue.cancel(id)?;
+        if let Some(token) = self.cancels.remove(&Self::batch_scan_key(id)) {
+            token.cancel();
+        }
+        let active_keys: Vec<String> = self
+            .upload_queue
+            .get(id)
+            .map(|b| {
+                b.files
+                    .iter()
+                    .filter(|f| f.state == UploadFileState::Active)
+                    .map(|f| f.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in active_keys {
+            let _ = self.cancel(&upload_transfer_id(&key)).await;
+        }
+        self.emit_batch_update(id);
+        self.pump_upload_queue()?;
+        Ok(())
+    }
+
+    pub(super) fn remove_upload_batch(&mut self, id: &str) -> Result<()> {
+        let batch = self.upload_queue.remove_waiting(id)?;
+        self.emit_batch_snapshot(&batch);
+        self.pump_upload_queue()?;
+        Ok(())
+    }
+
+    pub(super) async fn retry_upload_batch(&mut self, id: &str) -> Result<()> {
+        self.upload_queue.retry_failed(id)?;
+        self.batch_meter
+            .insert(id.to_string(), (std::time::Instant::now(), 0));
+        self.emit_batch_update(id);
+        self.pump_batch_files(id).await
+    }
+
+    /// Confirming UploadItems creates a batch envelope; the scanner only
+    /// starts when this batch reaches the front of the per-drive FIFO queue.
     pub(super) async fn upload_items(
         &mut self,
         items: Vec<PathBuf>,
         parent: String,
         wrap: Option<String>,
     ) -> Result<()> {
-        // Walk + mkdirs + enqueues run off the command loop — otherwise
-        // every folder's mkdir awaits a Telegram RTT (and flood-wait
-        // sleeps) serially on the loop, starving uploads in bursts.
-        // Files stream into the upload queue as they're discovered, so
-        // the semaphore always has work while the walk continues.
-        let ctx = self.transfer_ctx(CancellationToken::new())?;
-        tokio::spawn(async move {
-            if let Err(e) = Self::upload_items_task(&ctx, items, parent, wrap).await {
-                ctx.emit(Event::Error {
-                    context: "upload",
-                    message: format!("{e:#}"),
-                });
-            }
-        });
-        Ok(())
+        let channel_id = self.channel()?.id.bare_id_unchecked();
+        let batch = UploadBatch::new(
+            uuid::Uuid::new_v4().to_string(),
+            channel_id,
+            items,
+            parent,
+            wrap,
+        );
+        let id = batch.id.clone();
+        self.upload_queue.enqueue(batch)?;
+        self.emit_batch_update(&id);
+        self.pump_upload_queue()
     }
 
-    /// Background worker for UploadItems: files stream into the upload
-    /// queue the moment they're discovered — parent dirs are referenced
-    /// by uuid so landing before a mkdir is self-healing. mkdir ops send
-    /// concurrently (bounded) so a deep tree doesn't trickle.
-    ///
-    /// `wrap` nests all picked items under one new folder. Every picked
-    /// item lands as itself either way — a file as a file, a dir as a
-    /// same-named folder whose subtree maps to real folders.
+    /// Background scanner for one batch: files stream into the queue the
+    /// moment they're discovered — parent dirs are referenced by uuid so
+    /// landing before a mkdir is self-healing. mkdir ops send concurrently
+    /// (bounded) so a deep tree doesn't trickle.
     pub(super) async fn upload_items_task(
         ctx: &TransferCtx,
+        batch_id: String,
         items: Vec<PathBuf>,
         parent: String,
         wrap: Option<String>,
     ) -> Result<()> {
-        // A dedicated sender drains mkdir ops off a channel — files never
-        // wait on them since parents are uuids the projection resolves in
-        // any order.
         let (mkdir_tx, mut mkdir_rx) = mpsc::unbounded_channel::<String>();
         let ctx2 = ctx.clone();
         let sender = tokio::spawn(async move {
@@ -587,6 +767,9 @@ impl Worker {
 
         let mut queue = Vec::new();
         for item in items {
+            if ctx.token.is_cancelled() {
+                anyhow::bail!("upload batch scan cancelled");
+            }
             if item.is_dir() {
                 let obj = wire::new_folder_id();
                 push_mkdir(
@@ -598,13 +781,17 @@ impl Worker {
                 );
                 queue.push((item, obj));
             } else if item.is_file() {
-                ctx.journal(Command::Upload {
+                ctx.journal(Command::BatchFileDiscovered {
+                    batch_id: batch_id.clone(),
                     path: item,
                     parent: top.clone(),
                 });
             }
         }
         while let Some((d, pid)) = queue.pop() {
+            if ctx.token.is_cancelled() {
+                anyhow::bail!("upload batch scan cancelled");
+            }
             let mut entries: Vec<_> = std::fs::read_dir(&d)?.filter_map(|e| e.ok()).collect();
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
@@ -618,9 +805,8 @@ impl Worker {
                     );
                     queue.push((p, obj));
                 } else if p.is_file() {
-                    // Back to the loop immediately — it registers +
-                    // spawns the transfer without waiting on mkdirs.
-                    ctx.journal(Command::Upload {
+                    ctx.journal(Command::BatchFileDiscovered {
+                        batch_id: batch_id.clone(),
                         path: p,
                         parent: pid.clone(),
                     });
@@ -631,7 +817,6 @@ impl Worker {
         let _ = sender.await;
         Ok(())
     }
-
     /// `7z a` the picked items to staging, then upload the archive.
     /// Each item is appended with cwd = its parent so archive entries
     /// stay clean relative names instead of absolute paths.
@@ -731,6 +916,8 @@ impl Worker {
 
         let uploaded = {
             let tx = ctx.tx.clone();
+            let cmd = ctx.cmd.clone();
+            let key = job.upload_uuid.clone();
             let id = transfer_id.clone();
             let label = job.name.clone();
             let total = job.stored_size;
@@ -749,6 +936,11 @@ impl Worker {
                         total,
                         state: TransferState::Active,
                     }));
+                    let _ = cmd.send(Command::UploadFileProgress {
+                        key: key.clone(),
+                        sent,
+                        total,
+                    });
                 },
                 chunk_checkpoint(ctx, &job.upload_uuid, SINGLE_SESSION_PART),
                 Some(ctx.token.clone()),
@@ -963,6 +1155,8 @@ impl Worker {
             .sum();
         let uploaded = {
             let tx = ctx.tx.clone();
+            let cmd = ctx.cmd.clone();
+            let key = job.upload_uuid.clone();
             let id = upload_transfer_id(&job.upload_uuid);
             let label = job.name.clone();
             let total = job.stored_size;
@@ -974,13 +1168,19 @@ impl Worker {
                 4,
                 &session,
                 move |sent| {
+                    let bytes = prior + sent;
                     let _ = tx.try_send(Event::Transfer(TransferUpdate {
                         id: id.clone(),
                         label: label.clone(),
-                        sent: prior + sent,
+                        sent: bytes,
                         total,
                         state: TransferState::Active,
                     }));
+                    let _ = cmd.send(Command::UploadFileProgress {
+                        key: key.clone(),
+                        sent: bytes,
+                        total,
+                    });
                 },
                 chunk_checkpoint(ctx, &job.upload_uuid, index),
                 Some(ctx.token.clone()),
@@ -1002,7 +1202,7 @@ impl Worker {
     /// proves this client owns are deleted; uncertain/unjournaled messages
     /// are deliberately left untouched rather than deleting by guesswork.
     pub(super) async fn discard_upload_job(&mut self, uuid: &str) -> Result<()> {
-        let Some(job) = self
+        let Some(mut job) = self
             .journal
             .uploads
             .iter()
@@ -1011,7 +1211,9 @@ impl Worker {
         else {
             return Ok(());
         };
+        let reconciled_published = reconcile_upload_job(&self.namespace, &mut job);
         let published = job.manifest_msg_id.is_some()
+            || reconciled_published
             || published_upload_msg(&self.namespace, uuid).is_some();
         if !published {
             let owned: Vec<i64> = job.parts.iter().filter_map(|p| p.msg_id).collect();

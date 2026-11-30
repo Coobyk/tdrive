@@ -342,11 +342,10 @@ impl UploadQueue {
     /// every discovered file reached a terminal state. Returns the new state.
     pub fn finalize_if_ready(&mut self, batch_id: &str) -> Option<UploadBatchState> {
         let batch = self.batches.get_mut(batch_id)?;
-        if batch.state.is_terminal()
-            || !batch.scan_done
-            || batch.files.is_empty()
-            || !batch.files.iter().all(|f| f.state.is_terminal())
-        {
+        if batch.state.is_terminal() || !batch.scan_done {
+            return None;
+        }
+        if !batch.files.is_empty() && !batch.all_files_terminal() {
             return None;
         }
         batch.state = if batch.has_failed_work() {

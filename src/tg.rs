@@ -13,6 +13,9 @@ use crate::ops::{self, VfsOp};
 use crate::project::Namespace;
 use crate::remote::Remote;
 use crate::stream;
+use crate::upload_queue::{
+    UploadBatch, UploadBatchFile, UploadBatchState, UploadFileState, UploadQueue,
+};
 use crate::wire::{self, Op};
 use anyhow::{Context, Result, anyhow};
 use futures_util::FutureExt;
@@ -153,6 +156,21 @@ pub enum Command {
         items: Vec<PathBuf>,
         parent: String,
         wrap: Option<String>,
+    },
+    PauseUploadBatch {
+        id: String,
+    },
+    ResumeUploadBatch {
+        id: String,
+    },
+    CancelUploadBatch {
+        id: String,
+    },
+    RemoveUploadBatch {
+        id: String,
+    },
+    RetryUploadBatch {
+        id: String,
     },
     /// 7z-archive picked items, then upload the archive.
     UploadArchive {
@@ -357,6 +375,23 @@ pub enum Command {
         title: String,
         kind: DriveKind,
     },
+    /// Scanner discovered one file belonging to a queued batch.
+    BatchFileDiscovered {
+        batch_id: String,
+        path: PathBuf,
+        parent: String,
+    },
+    BatchScanDone {
+        batch_id: String,
+        error: Option<String>,
+    },
+    /// Upload byte progress mirrored back through the worker so batch
+    /// aggregates stay owned in one place even though tasks emit UI events.
+    UploadFileProgress {
+        key: String,
+        sent: i64,
+        total: i64,
+    },
     TransferFailed {
         id: String,
         label: String,
@@ -371,6 +406,20 @@ pub struct TransferUpdate {
     pub sent: i64,
     pub total: i64,
     pub state: TransferState,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadBatchUpdate {
+    pub id: String,
+    pub state: UploadBatchState,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub failed_files: usize,
+    pub cancelled_files: usize,
+    pub total_bytes: i64,
+    pub sent_bytes: i64,
+    pub bytes_per_sec: i64,
+    pub files: Vec<UploadBatchFile>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,6 +449,7 @@ pub enum Event {
     },
     Namespace(Arc<Namespace>),
     Transfer(TransferUpdate),
+    UploadBatch(UploadBatchUpdate),
     Error {
         context: &'static str,
         message: String,
@@ -591,6 +641,14 @@ pub fn spawn() -> Handle {
                         .unwrap_or_else(crate::config::default_upload_limit)
                         .max(1),
                 )),
+                upload_limit: config::AppConfig::load()
+                    .ok()
+                    .flatten()
+                    .map(|c| c.upload_limit)
+                    .unwrap_or_else(crate::config::default_upload_limit)
+                    .max(1),
+                upload_queue: UploadQueue::default(),
+                batch_meter: HashMap::new(),
                 vault_notify: Arc::new(tokio::sync::Notify::new()),
                 cancels: HashMap::new(),
                 last_live_sync: std::time::Instant::now() - std::time::Duration::from_secs(10),
@@ -639,6 +697,13 @@ impl TransferCtx {
             total,
             state,
         }));
+        if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(id) {
+            self.journal(Command::UploadFileProgress {
+                key: uuid,
+                sent,
+                total,
+            });
+        }
     }
     fn journal(&self, c: Command) {
         let _ = self.cmd.send(c);
@@ -726,6 +791,9 @@ struct Worker {
     /// command loop stays free instead of serializing RTTs.
     thumb_sem: Arc<tokio::sync::Semaphore>,
     upload_sem: Arc<tokio::sync::Semaphore>,
+    upload_limit: usize,
+    upload_queue: UploadQueue,
+    batch_meter: HashMap<String, (std::time::Instant, i64)>,
     vault_notify: Arc<tokio::sync::Notify>,
     cancels: HashMap<String, CancellationToken>,
     last_live_sync: std::time::Instant,
@@ -810,6 +878,11 @@ impl Worker {
                 parent,
                 wrap,
             } => self.upload_items(items, parent, wrap).await,
+            Command::PauseUploadBatch { id } => self.pause_upload_batch(&id),
+            Command::ResumeUploadBatch { id } => self.resume_upload_batch(&id).await,
+            Command::CancelUploadBatch { id } => self.cancel_upload_batch(&id).await,
+            Command::RemoveUploadBatch { id } => self.remove_upload_batch(&id),
+            Command::RetryUploadBatch { id } => self.retry_upload_batch(&id).await,
             Command::UploadArchive {
                 items,
                 name,
@@ -819,6 +892,7 @@ impl Worker {
             Command::SetUploadLimit { n } => {
                 let n = n.clamp(1, crate::config::MAX_UPLOAD_LIMIT);
                 self.upload_sem = Arc::new(tokio::sync::Semaphore::new(n));
+                self.upload_limit = n;
                 if let Ok(Some(mut cfg)) = config::AppConfig::load() {
                     cfg.upload_limit = n;
                     let _ = cfg.save();
@@ -1108,6 +1182,48 @@ impl Worker {
                 self.open_channel(id, access_hash, title, kind).await?;
                 self.list_channels().await
             }
+            Command::BatchFileDiscovered {
+                batch_id,
+                path,
+                parent,
+            } => {
+                let bytes_total = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unnamed".into());
+                let file = UploadBatchFile {
+                    key: uuid::Uuid::new_v4().to_string(),
+                    path,
+                    parent,
+                    name,
+                    state: UploadFileState::Pending,
+                    bytes_total,
+                    bytes_sent: 0,
+                    error: None,
+                };
+                self.upload_queue.add_file(&batch_id, file)?;
+                self.emit_batch_update(&batch_id);
+                self.pump_batch_files(&batch_id).await?;
+                Ok(())
+            }
+            Command::BatchScanDone { batch_id, error } => {
+                self.upload_queue.scan_done(&batch_id, error.clone())?;
+                if let Some(error) = error {
+                    self.emit(Event::Error {
+                        context: "upload",
+                        message: error,
+                    });
+                }
+                self.finish_batch_if_ready(&batch_id).await?;
+                Ok(())
+            }
+            Command::UploadFileProgress { key, sent, total } => {
+                if let Some(batch_id) = self.upload_queue.file_progress(&key, sent, total) {
+                    self.emit_batch_update(&batch_id);
+                }
+                Ok(())
+            }
             Command::TransferDone { id } => {
                 self.cancels.remove(&id);
                 match parse_transfer_id(&id) {
@@ -1115,6 +1231,12 @@ impl Worker {
                         self.journal.uploads.retain(|j| j.upload_uuid != uuid);
                         self.single_uploads.remove(&uuid);
                         self.paused_uploads.remove(&id);
+                        if let Ok(Some(batch_id)) =
+                            self.upload_queue.mark_file(&uuid, UploadFileState::Done, None)
+                        {
+                            self.pump_batch_files(&batch_id).await?;
+                            self.finish_batch_if_ready(&batch_id).await?;
+                        }
                     }
                     Some(TransferTarget::Download(fid)) => {
                         self.journal.downloads.retain(|j| j.file_id != fid)
@@ -1130,7 +1252,25 @@ impl Worker {
                 // Paused state the pause() handler already set.
                 let suspended =
                     self.paused_downloads.contains(&id) || self.paused_uploads.contains(&id);
-                if !suspended && !self.cancelled.remove(&id) {
+                let was_cancelled = self.cancelled.remove(&id);
+                if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(&id) {
+                    let state = if suspended {
+                        UploadFileState::Paused
+                    } else if was_cancelled {
+                        UploadFileState::Cancelled
+                    } else {
+                        UploadFileState::Failed
+                    };
+                    if let Ok(Some(batch_id)) = self.upload_queue.mark_file(
+                        &uuid,
+                        state,
+                        (!suspended && !was_cancelled).then(|| err.clone()),
+                    ) {
+                        self.pump_batch_files(&batch_id).await?;
+                        self.finish_batch_if_ready(&batch_id).await?;
+                    }
+                }
+                if !suspended && !was_cancelled {
                     if let Some(TransferTarget::Upload(uuid)) = parse_transfer_id(&id) {
                         self.single_uploads.remove(&uuid);
                     }
@@ -1324,7 +1464,7 @@ impl Worker {
                 }
                 self.save_journal();
                 let name = job.name.clone();
-                if job.is_multipart() {
+                let spawned = if job.is_multipart() {
                     self.spawn_cancellable(id, &name, move |ctx| async move {
                         Self::run_upload_task(&ctx, job).await
                     })
@@ -1332,7 +1472,15 @@ impl Worker {
                     self.spawn_cancellable(id, &name, move |ctx| async move {
                         Self::run_single_upload_task(&ctx, job).await
                     })
+                };
+                if spawned.is_ok() {
+                    if let Ok(Some(batch_id)) =
+                        self.upload_queue.mark_file(&uuid, UploadFileState::Active, None)
+                    {
+                        self.emit_batch_update(&batch_id);
+                    }
                 }
+                spawned
             }
             Some(TransferTarget::Download(file_id)) => {
                 if !self.paused_downloads.remove(id) {

@@ -661,6 +661,15 @@ impl Root {
                     .detach();
                 }
             }
+            Event::UploadBatch(b) => {
+                self.status = format!(
+                    "upload batch {}: {}/{} files, {} B/s",
+                    b.state.as_str(),
+                    b.completed_files,
+                    b.total_files,
+                    b.bytes_per_sec
+                );
+            }
             Event::VaultState {
                 configured,
                 unlocked,

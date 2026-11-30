@@ -21,7 +21,7 @@ mod tray;
 #[cfg(feature = "gui")]
 mod ui;
 pub mod updater;
-mod upload_queue;
+pub mod upload_queue;
 mod wire;
 
 #[cfg(feature = "gui")]

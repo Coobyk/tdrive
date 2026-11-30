@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tdrive::config::{self, AppConfig, InstanceLock};
 use tdrive::project::{FileEntry, FolderEntry, Namespace, TrashEntry, UnadoptedEntry};
 use tdrive::tg::{self, ChannelInfo, Command, DriveKind, Event, TransferState};
+use tdrive::upload_queue::{UploadBatchFile, UploadBatchState, UploadFileState};
 
 struct CoreRuntime {
     tx: tokio::sync::mpsc::UnboundedSender<Command>,
@@ -219,6 +220,55 @@ impl From<&UnadoptedEntry> for UnadoptedDto {
     }
 }
 
+fn batch_state_str(state: UploadBatchState) -> &'static str {
+    state.as_str()
+}
+
+fn file_state_str(state: UploadFileState) -> &'static str {
+    state.as_str()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadBatchFileDto {
+    pub key: String,
+    pub path: String,
+    pub parent: String,
+    pub name: String,
+    pub state: &'static str,
+    pub bytes_total: i64,
+    pub bytes_sent: i64,
+    pub error: Option<String>,
+}
+
+impl From<UploadBatchFile> for UploadBatchFileDto {
+    fn from(f: UploadBatchFile) -> Self {
+        Self {
+            key: f.key,
+            path: f.path.to_string_lossy().into_owned(),
+            parent: f.parent,
+            name: f.name,
+            state: file_state_str(f.state),
+            bytes_total: f.bytes_total,
+            bytes_sent: f.bytes_sent,
+            error: f.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadBatchDto {
+    pub id: String,
+    pub state: &'static str,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub failed_files: usize,
+    pub cancelled_files: usize,
+    pub total_bytes: i64,
+    pub sent_bytes: i64,
+    pub bytes_per_sec: i64,
+    pub files: Vec<UploadBatchFileDto>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd")]
 pub enum CommandDto {
@@ -241,6 +291,8 @@ pub enum CommandDto {
     },
     CreateSharedChannel {
         title: String,
+        #[serde(default)]
+        require_approval: bool,
     },
     EmptyTrash,
     OptimizeDrive,
@@ -262,6 +314,21 @@ pub enum CommandDto {
         parent: String,
         #[serde(default)]
         wrap: Option<String>,
+    },
+    PauseUploadBatch {
+        id: String,
+    },
+    ResumeUploadBatch {
+        id: String,
+    },
+    CancelUploadBatch {
+        id: String,
+    },
+    RemoveUploadBatch {
+        id: String,
+    },
+    RetryUploadBatch {
+        id: String,
     },
     UploadArchive {
         items: Vec<String>,
@@ -372,7 +439,13 @@ impl From<CommandDto> for Command {
             CommandDto::SubmitPassword { password } => Command::SubmitPassword { password },
             CommandDto::ListChannels => Command::ListChannels,
             CommandDto::CreateChannel { title } => Command::CreateChannel { title },
-            CommandDto::CreateSharedChannel { title } => Command::CreateSharedChannel { title },
+            CommandDto::CreateSharedChannel {
+                title,
+                require_approval,
+            } => Command::CreateSharedChannel {
+                title,
+                require_approval,
+            },
             CommandDto::EmptyTrash => Command::EmptyTrash,
             CommandDto::OptimizeDrive => Command::OptimizeDrive,
             CommandDto::OptimizeApply => Command::OptimizeApply,
@@ -402,6 +475,11 @@ impl From<CommandDto> for Command {
                 parent,
                 wrap,
             },
+            CommandDto::PauseUploadBatch { id } => Command::PauseUploadBatch { id },
+            CommandDto::ResumeUploadBatch { id } => Command::ResumeUploadBatch { id },
+            CommandDto::CancelUploadBatch { id } => Command::CancelUploadBatch { id },
+            CommandDto::RemoveUploadBatch { id } => Command::RemoveUploadBatch { id },
+            CommandDto::RetryUploadBatch { id } => Command::RetryUploadBatch { id },
             CommandDto::UploadArchive {
                 items,
                 name,
@@ -493,6 +571,9 @@ pub enum EventDto {
         total: i64,
         state: &'static str,
     },
+    UploadBatch {
+        batch: UploadBatchDto,
+    },
     Error {
         context: &'static str,
         message: String,
@@ -504,6 +585,9 @@ pub enum EventDto {
     },
     InviteLink {
         link: String,
+    },
+    JoinRequested {
+        hash: String,
     },
     ThumbnailReady {
         file_id: String,
@@ -595,6 +679,20 @@ impl From<Event> for EventDto {
                     TransferState::Failed => "failed",
                 },
             },
+            Event::UploadBatch(b) => Self::UploadBatch {
+                batch: UploadBatchDto {
+                    id: b.id,
+                    state: batch_state_str(b.state),
+                    total_files: b.total_files,
+                    completed_files: b.completed_files,
+                    failed_files: b.failed_files,
+                    cancelled_files: b.cancelled_files,
+                    total_bytes: b.total_bytes,
+                    sent_bytes: b.sent_bytes,
+                    bytes_per_sec: b.bytes_per_sec,
+                    files: b.files.into_iter().map(UploadBatchFileDto::from).collect(),
+                },
+            },
             Event::Error { context, message } => Self::Error { context, message },
             Event::VaultState {
                 configured,
@@ -606,6 +704,7 @@ impl From<Event> for EventDto {
                 hint,
             },
             Event::InviteLink { link } => Self::InviteLink { link },
+            Event::JoinRequested { hash } => Self::JoinRequested { hash },
             Event::ThumbnailReady { file_id, path } => Self::ThumbnailReady {
                 file_id,
                 path: path.to_string_lossy().into_owned(),
