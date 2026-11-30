@@ -12,6 +12,7 @@ mod http;
 #[cfg(feature = "gui")]
 mod input;
 mod journal;
+pub mod mountos;
 mod ops;
 pub mod playback;
 pub mod project;
@@ -79,5 +80,9 @@ pub fn run() {
                 .unwrap();
                 cx.activate(true);
             });
+        #[cfg(windows)]
+        {
+            let _ = mountos::cleanup_recorded_mount();
+        }
     }
 }

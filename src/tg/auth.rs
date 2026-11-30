@@ -167,7 +167,7 @@ impl Worker {
 
     /// Drop every trace of the live session's drive state — the local
     /// half of sign_out and of an account switch alike.
-    fn reset_session_state(&mut self) {
+    async fn reset_session_state(&mut self) {
         for (_, token) in self.cancels.drain() {
             token.cancel();
         }
@@ -175,9 +175,22 @@ impl Worker {
         self.paused_downloads.clear();
         self.pending_optimize.clear();
         self.reserved_names.clear();
-        #[cfg(target_os = "linux")]
-        {
-            self.fuse_session = None;
+        match self.unmount_drive().await {
+            Ok(true) => self.emit(Event::MountState {
+                dir: None,
+                error: None,
+            }),
+            Ok(false) => {}
+            Err(e) => {
+                self.emit(Event::MountState {
+                    dir: None,
+                    error: Some(format!("{e:#}")),
+                });
+                #[cfg(target_os = "windows")]
+                if let Some(mount) = self.windows_mount.take() {
+                    tokio::task::spawn_blocking(move || drop(mount));
+                }
+            }
         }
         *self.peer_cell.lock().unwrap() = None;
         *self.ns_shared.lock().unwrap() = Arc::new(Namespace::new());
@@ -233,7 +246,7 @@ impl Worker {
 
     pub(super) async fn switch_account(&mut self, id: &str) -> Result<()> {
         self.teardown_client();
-        self.reset_session_state();
+        self.reset_session_state().await;
         let mut acc = config::Accounts::load()?;
         acc.activate(id)?;
         self.reload_account_state();
@@ -243,7 +256,7 @@ impl Worker {
 
     pub(super) async fn add_account(&mut self) -> Result<()> {
         self.teardown_client();
-        self.reset_session_state();
+        self.reset_session_state().await;
         config::create_account()?;
         self.reload_account_state();
         self.emit_accounts();
@@ -255,7 +268,7 @@ impl Worker {
         config::remove_account(id)?;
         if was_active {
             self.teardown_client();
-            self.reset_session_state();
+            self.reset_session_state().await;
             // Re-init activates the next slot (or mints a default).
             config::init_accounts()?;
             self.reload_account_state();
@@ -280,7 +293,7 @@ impl Worker {
         if let Some(client) = &self.client {
             let _ = client.sign_out().await;
         }
-        self.reset_session_state();
+        self.reset_session_state().await;
         self.emit(Event::SignedOut);
         Ok(())
     }

@@ -185,6 +185,8 @@ public sealed class NativeCore : IDisposable
     public void FetchPreview(string fileId) => Dispatch(new { cmd = "FetchPreview", file_id = fileId });
     public void Adopt(long msgId, string parent) => Dispatch(new { cmd = "Adopt", msg_id = msgId, parent });
     public void Stream(string obj) => Dispatch(new { cmd = "Stream", obj });
+    public void Mount(string dir) => Dispatch(new { cmd = "Mount", dir });
+    public void Unmount() => Dispatch(new { cmd = "Unmount" });
     public void ListAccounts() => Dispatch(new { cmd = "ListAccounts" });
     public void SwitchAccount(string id) => Dispatch(new { cmd = "SwitchAccount", id });
     public void AddAccount() => Dispatch(new { cmd = "AddAccount" });

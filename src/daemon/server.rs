@@ -89,7 +89,11 @@ fn event_pump(worker_rx: async_channel::Receiver<Event>, shared: Arc<Shared>) {
                         unlocked,
                         hint,
                     } => st.vault = Some((*configured, *unlocked, hint.clone())),
-                    Event::MountState { dir } => st.mount = dir.clone(),
+                    Event::MountState { dir, error } => {
+                        if error.is_none() {
+                            st.mount = dir.clone();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -225,6 +229,13 @@ fn exchange(
                         "operation_failed",
                         format!("{context}: {message}"),
                     ));
+                }
+                if let Event::MountState {
+                    error: Some(message),
+                    ..
+                } = &ev
+                {
+                    return Err(DErr::new("operation_failed", format!("mount: {message}")));
                 }
                 if done(&ev) {
                     return Ok(ev);
@@ -507,7 +518,24 @@ fn dispatch_inner(
                 "vault":st.vault.as_ref().map(|(c,u,h)|json!({"configured":c,"unlocked":u,"hint":h})),
             }))
         }
-        "daemon.shutdown" => Ok(json!({"stopping":true})),
+        "daemon.shutdown" => {
+            let _ = exchange(
+                shared,
+                Command::Unmount,
+                std::cmp::min(wait, Duration::from_secs(8)),
+                |e| {
+                    matches!(
+                        e,
+                        Event::MountState {
+                            dir: None,
+                            error: None
+                        }
+                    )
+                },
+                |_| {},
+            );
+            Ok(json!({"stopping":true}))
+        }
         "auth.whoami" => {
             require_auth(shared)?;
             let (tx, rx) = mpsc::channel();
@@ -910,7 +938,15 @@ fn dispatch_inner(
                 shared,
                 Command::Mount { dir },
                 wait,
-                |e| matches!(e, Event::MountState { dir: Some(_) }),
+                |e| {
+                    matches!(
+                        e,
+                        Event::MountState {
+                            dir: Some(_),
+                            error: None
+                        }
+                    )
+                },
                 |_| {},
             )?;
             Ok(json!({"mounted":true}))
@@ -921,7 +957,15 @@ fn dispatch_inner(
                 shared,
                 Command::Unmount,
                 wait,
-                |e| matches!(e, Event::MountState { dir: None }),
+                |e| {
+                    matches!(
+                        e,
+                        Event::MountState {
+                            dir: None,
+                            error: None
+                        }
+                    )
+                },
                 |_| {},
             )?;
             Ok(json!({"mounted":false}))

@@ -141,15 +141,18 @@ impl Root {
                     .into_any_element(),
             ),
             Modal::Mount => {
+                let help = if cfg!(windows) {
+                    "Drive letter — the drive appears in Explorer and depends on this app staying open."
+                } else {
+                    "Mount point path — the drive appears as a filesystem."
+                };
                 (
                     "Mount drive".into(),
                     div()
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .child(div().text_sm().text_color(theme().dim).child(
-                            "Mount point path — the drive appears as a filesystem.",
-                        ))
+                        .child(div().text_sm().text_color(theme().dim).child(help))
                         .child(self.f_name.clone())
                         .child({
                             let ok = cx.listener(|this, _: &MouseDownEvent, _, cx| this.modal_confirm(cx));

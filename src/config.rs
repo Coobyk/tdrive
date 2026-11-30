@@ -87,6 +87,13 @@ pub fn daemon_pid_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("daemon.pid"))
 }
 
+/// Ownership record for the Windows WebDAV drive-letter attachment. It is
+/// data-root scoped rather than account scoped because drive letters are a
+/// per-user machine resource shared by every account slot.
+pub fn windows_mount_state_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("windows-mount.json"))
+}
+
 pub fn accounts_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("accounts.json"))
 }

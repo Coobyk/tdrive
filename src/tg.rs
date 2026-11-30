@@ -650,6 +650,9 @@ pub enum Event {
     },
     MountState {
         dir: Option<PathBuf>,
+        /// Attach/detach failure surfaced on the mount lifecycle itself;
+        /// mounted and cleanly unmounted states leave this empty.
+        error: Option<String>,
     },
     /// Account registry + the active slot — emitted on spawn, login,
     /// switch and removal.
@@ -742,6 +745,13 @@ pub fn spawn() -> Handle {
                     message: e.to_string(),
                 });
             }
+            #[cfg(target_os = "windows")]
+            if let Err(e) = crate::mountos::cleanup_recorded_mount() {
+                let _ = ev_tx.try_send(Event::Error {
+                    context: "mount",
+                    message: format!("stale Windows mount cleanup: {e:#}"),
+                });
+            }
             // Periodic backup watcher — the poll loop TDrive runs for its
             // photo-backup lifecycle.
             {
@@ -780,6 +790,8 @@ pub fn spawn() -> Handle {
                 ns_shared: Arc::new(Mutex::new(Arc::new(Namespace::new()))),
                 #[cfg(target_os = "linux")]
                 fuse_session: None,
+                #[cfg(target_os = "windows")]
+                windows_mount: None,
                 thumb_sem: Arc::new(tokio::sync::Semaphore::new(8)),
                 upload_sem: Arc::new(tokio::sync::Semaphore::new(
                     config::AppConfig::load()
@@ -946,6 +958,9 @@ struct Worker {
     /// Live FUSE mount session — dropping it unmounts.
     #[cfg(target_os = "linux")]
     fuse_session: Option<fuser::BackgroundSession>,
+    /// Verified Windows drive-letter attachment — dropping it detaches best-effort.
+    #[cfg(target_os = "windows")]
+    windows_mount: Option<crate::mountos::MountedDrive>,
     /// Bounds concurrent thumbnail fetches — they spawn as tasks so the
     /// command loop stays free instead of serializing RTTs.
     thumb_sem: Arc<tokio::sync::Semaphore>,
@@ -1092,6 +1107,20 @@ impl Worker {
             Command::Cancel { id } => self.cancel(&id).await,
             Command::Unlock { password } => self.unlock(&password).await,
             Command::Lock => {
+                // Locking revokes plaintext access, so mounted Explorer/FUSE
+                // sessions must not survive as ambiguous half-readable drives.
+                // A detach failure is reported but never keeps the vault open.
+                match self.unmount_drive().await {
+                    Ok(true) => self.emit(Event::MountState {
+                        dir: None,
+                        error: None,
+                    }),
+                    Ok(false) => {}
+                    Err(e) => self.emit(Event::MountState {
+                        dir: None,
+                        error: Some(format!("unmount on lock: {e:#}")),
+                    }),
+                }
                 *self.master_key.lock().unwrap() = None;
                 self.emit_vault_state();
                 Ok(())
@@ -1207,15 +1236,34 @@ impl Worker {
                 self.sync_tick().await
             }
             Command::AddSyncPair { local, remote } => self.add_sync_pair(local, remote).await,
-            Command::Mount { dir } => self.mount_drive(dir).await,
-            Command::Unmount => {
-                #[cfg(target_os = "linux")]
-                {
-                    self.fuse_session = None;
+            Command::Mount { dir } => match self.mount_drive(dir).await {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let message = format!("{e:#}");
+                    self.emit(Event::MountState {
+                        dir: None,
+                        error: Some(message),
+                    });
+                    Ok(())
                 }
-                self.emit(Event::MountState { dir: None });
-                Ok(())
-            }
+            },
+            Command::Unmount => match self.unmount_drive().await {
+                Ok(_) => {
+                    self.emit(Event::MountState {
+                        dir: None,
+                        error: None,
+                    });
+                    Ok(())
+                }
+                Err(e) => {
+                    let message = format!("{e:#}");
+                    self.emit(Event::MountState {
+                        dir: None,
+                        error: Some(message),
+                    });
+                    Ok(())
+                }
+            },
             Command::LiveSync => self.live_sync().await,
             Command::SignOut => self.sign_out().await,
             Command::ListAccounts => {

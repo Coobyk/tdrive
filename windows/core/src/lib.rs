@@ -507,6 +507,10 @@ pub enum CommandDto {
         position_seconds: f64,
         duration_seconds: f64,
     },
+    Mount {
+        dir: String,
+    },
+    Unmount,
     BackupPhotos {
         paths: Vec<String>,
     },
@@ -737,6 +741,10 @@ impl From<CommandDto> for Command {
                 position_seconds,
                 duration_seconds,
             },
+            CommandDto::Mount { dir } => Command::Mount {
+                dir: PathBuf::from(dir),
+            },
+            CommandDto::Unmount => Command::Unmount,
             CommandDto::BackupPhotos { paths } => Command::BackupPhotos {
                 paths: paths.into_iter().map(PathBuf::from).collect(),
             },
@@ -1053,6 +1061,7 @@ pub enum EventDto {
     },
     MountState {
         dir: Option<String>,
+        error: Option<String>,
     },
     Accounts {
         accounts: Vec<AccountDto>,
@@ -1228,8 +1237,9 @@ impl From<Event> for EventDto {
             Event::SourceStreamUrl { url, msg_id } => Self::SourceStreamUrl { url, msg_id },
             Event::SourceSaveDone { file_id, path } => Self::SourceSaveDone { file_id, path },
             Event::DavUrl { url } => Self::DavUrl { url },
-            Event::MountState { dir } => Self::MountState {
+            Event::MountState { dir, error } => Self::MountState {
                 dir: dir.map(|p| p.to_string_lossy().into_owned()),
+                error,
             },
             Event::Accounts { accounts, active } => Self::Accounts {
                 accounts: accounts
@@ -1373,6 +1383,10 @@ pub extern "C" fn tdrive_core_poll(timeout_ms: c_int) -> *mut c_char {
 /// Releases the instance lock on clean application shutdown.
 #[unsafe(no_mangle)]
 pub extern "C" fn tdrive_core_shutdown() {
+    #[cfg(windows)]
+    {
+        let _ = tdrive::mountos::cleanup_recorded_mount();
+    }
     if let Some(rt) = RUNTIME.get() {
         if let Ok(mut guard) = rt._lock.lock() {
             guard.take();
@@ -1419,6 +1433,8 @@ mod tests {
             r#"{"cmd":"GetPlaybackPosition","drive_id":7,"object_id":"f:10"}"#,
             r#"{"cmd":"SetPlaybackPosition","drive_id":7,"object_id":"f:10","position_seconds":12.5,"duration_seconds":100.0}"#,
             r#"{"cmd":"ListAccounts"}"#,
+            r#"{"cmd":"Mount","dir":"T:"}"#,
+            r#"{"cmd":"Unmount"}"#,
             r#"{"cmd":"SourceCandidates"}"#,
             r#"{"cmd":"SourceConnectPublic","input":"@publicname"}"#,
             r#"{"cmd":"SourceBrowse","kind":"channel","id":42,"generation":"g","limit":20,"media_kind":"videos","query":"x","topic_id":0}"#,
@@ -1430,6 +1446,32 @@ mod tests {
             let dto: CommandDto = serde_json::from_str(raw).expect(raw);
             let _cmd: Command = dto.into();
         }
+    }
+
+    #[test]
+    fn mount_commands_convert_to_core_commands() {
+        let mount: Command = serde_json::from_str::<CommandDto>(r#"{"cmd":"Mount","dir":"T:"}"#)
+            .unwrap()
+            .into();
+        match mount {
+            Command::Mount { dir } => assert_eq!(dir, PathBuf::from("T:")),
+            _ => panic!("expected Mount"),
+        }
+        let unmount: Command = serde_json::from_str::<CommandDto>(r#"{"cmd":"Unmount"}"#)
+            .unwrap()
+            .into();
+        assert!(matches!(unmount, Command::Unmount));
+    }
+
+    #[test]
+    fn mount_state_error_round_trips_to_dto() {
+        let ev = EventDto::from(Event::MountState {
+            dir: None,
+            error: Some("net use failed".into()),
+        });
+        let value = serde_json::to_value(ev).unwrap();
+        assert_eq!(value["event"], "MountState");
+        assert_eq!(value["error"], "net use failed");
     }
 
     #[test]
