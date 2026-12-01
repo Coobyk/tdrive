@@ -7,9 +7,28 @@ public partial class App : Application
 {
     private Window? _window;
 
+    public static void BootLog(string msg)
+    {
+        try
+        {
+            var dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "tdrive");
+            System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(dir, "winui-boot.log"),
+                $"{DateTime.Now:HH:mm:ss.fff} {msg}\n");
+        }
+        catch
+        {
+        }
+    }
+
     public App()
     {
+        BootLog("App ctor");
         InitializeComponent();
+        BootLog("App InitializeComponent done");
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -54,8 +73,28 @@ public partial class App : Application
             }
         }
 
-        _window = new MainWindow();
-        _window.Activate();
+        try
+        {
+            _window = new MainWindow();
+            _window.Activate();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                var dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "tdrive");
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(dir, "winui-crash.log"),
+                    $"{DateTime.Now:O}\n{ex}\n\nInner:\n{ex.InnerException}\n\nHResult: 0x{ex.HResult:X8}");
+            }
+            catch
+            {
+            }
+            throw;
+        }
         if (beginAttempt)
         {
             _ = MarkUpdateHealthyAfterStartupAsync();

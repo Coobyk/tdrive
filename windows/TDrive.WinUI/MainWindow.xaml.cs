@@ -49,9 +49,12 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        App.BootLog("MainWindow ctor enter");
         InitializeComponent();
+        App.BootLog("MainWindow InitializeComponent done");
 
         ConfigureWindowChrome();
+        App.BootLog("ConfigureWindowChrome done");
 
         EntriesListView.ItemsSource = _visibleEntries;
         EntriesGridView.ItemsSource = _visibleEntries;
@@ -66,10 +69,15 @@ public sealed partial class MainWindow : Window
         SourceTopicsListView.ItemsSource = _sourceTopicRows;
         SourceMediaRepeater.ItemsSource = _sourceMediaItems;
         FavoriteChips.ItemsSource = _favoriteChipItems;
+        App.BootLog("ItemsSources done");
         InitializeGallery();
+        App.BootLog("InitializeGallery done");
         LoadFolderStyles();
+        App.BootLog("LoadFolderStyles done");
         LoadActivityEntries();
+        App.BootLog("LoadActivityEntries done");
         LoadThemePreference();
+        App.BootLog("LoadThemePreference done");
         UpdateSortChrome();
         UpdateSelectionActionBar();
 
@@ -81,6 +89,7 @@ public sealed partial class MainWindow : Window
         };
 
         BootstrapCore();
+        App.BootLog("BootstrapCore done — ctor end");
         _ = CheckForUpdatesOnStartupAsync();
     }
 
