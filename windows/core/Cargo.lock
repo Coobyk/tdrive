@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "tdrive"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "tdrive-core"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "serde",
  "serde_json",
